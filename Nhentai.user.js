@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NHentai Flow
 // @namespace    NEnhanced
-// @version      2.0.1-mobile-v35
+// @version      2.0.1-mobile-v36
 // @description  Flip through gallery pages directly on a card, save galleries to your reading queue, scroll to the next results page, and more. Optimized & mobile-friendly build.
 // @author       ortabinkilng
 // @downloadURL  https://raw.githubusercontent.com/ortabinkilng/nf-7q4x9k2-mirror/main/Nhentai.user.js
@@ -1604,6 +1604,7 @@
                site changes its native gutter width. */
             --nf-nav-gutter: 76px;
             --nf-hamburger-right: 16px;
+            --nf-nav-control-y: 3px;
         }
         @media (pointer: coarse) {
             button, .btn-q-tool, .q-sort-label, .q-discover, .queue-btn-action, .queue-dock-btn,
@@ -1661,9 +1662,9 @@
         @media (max-width: 644px) {
             nav #hamburger {
                 position: absolute !important;
-                top: 50%;
+                top: var(--nf-nav-control-y, 3px);
                 right: var(--nf-hamburger-right, 16px);
-                transform: translateY(-50%);
+                transform: none;
                 float: none !important;
                 margin: 0 !important;
                 display: inline-flex !important;
@@ -1779,13 +1780,13 @@
             .reader-bar .btn { margin-right: 0 !important; }
             .reader-bar .nf-reader-jump input { min-height: var(--nf-touch); }
 
-            .search-saved-trigger { left: 0; top: 0; width: var(--nf-touch); height: var(--nf-touch); }
+            .search-saved-trigger { left: 0; top: var(--nf-nav-control-y, 3px); width: var(--nf-touch); height: var(--nf-touch); }
             form.search { padding-right: var(--nf-touch); }
-            form.search input { height: var(--nf-touch); margin-top: 0; padding-left: 3em; }
+            form.search input { height: var(--nf-touch); margin-top: var(--nf-nav-control-y, 3px); padding-left: 3em; }
             form.search .btn.btn-square {
                 display: inline-block; vertical-align: top;
                 width: var(--nf-touch); height: var(--nf-touch);
-                margin: 0 calc(-1 * var(--nf-touch)) 0 0; line-height: var(--nf-touch);
+                margin: var(--nf-nav-control-y, 3px) calc(-1 * var(--nf-touch)) 0 0; line-height: var(--nf-touch);
             }
 
             #info .buttons, #info-block .buttons,
@@ -8025,6 +8026,7 @@
         if (!nav || !form || !hamburger || !mobileNav) {
             root.style.removeProperty('--nf-nav-gutter');
             root.style.removeProperty('--nf-hamburger-right');
+            root.style.removeProperty('--nf-nav-control-y');
             return;
         }
         const navRect = nav.getBoundingClientRect();
@@ -8033,14 +8035,17 @@
         if (!Number.isFinite(gutter) || gutter < 44 || gutter > 160 || navRect.width < 200) {
             root.style.removeProperty('--nf-nav-gutter');
             root.style.removeProperty('--nf-hamburger-right');
+            root.style.removeProperty('--nf-nav-control-y');
             return;
         }
         const rootStyle = getComputedStyle(root);
         const safeRight = parseFloat(rootStyle.getPropertyValue('--nf-sar')) || 0;
         const touch = parseFloat(rootStyle.getPropertyValue('--nf-touch')) || 44;
         const right = Math.max(0, Math.round((gutter + safeRight - touch) * 5) / 10);
+        const controlY = Math.max(0, Math.round((navRect.height - touch) * 5) / 10);
         root.style.setProperty('--nf-nav-gutter', `${Math.round(gutter)}px`);
         root.style.setProperty('--nf-hamburger-right', `${right}px`);
+        root.style.setProperty('--nf-nav-control-y', `${controlY}px`);
     }
 
     function observeNavGutter() {
