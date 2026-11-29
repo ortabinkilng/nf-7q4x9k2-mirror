@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NHentai Flow
 // @namespace    NEnhanced
-// @version      2.0.1-mobile-v33
+// @version      2.0.1-mobile-v34
 // @description  Flip through gallery pages directly on a card, save galleries to your reading queue, scroll to the next results page, and more. Optimized & mobile-friendly build.
 // @author       ortabinkilng
 // @downloadURL  https://raw.githubusercontent.com/ortabinkilng/nf-7q4x9k2-mirror/main/Nhentai.user.js
@@ -1656,7 +1656,7 @@
             nav #hamburger {
                 position: absolute !important;
                 top: 50%;
-                right: calc(14px + var(--nf-sar));
+                right: calc((76px - var(--nf-touch)) / 2 + var(--nf-sar));
                 transform: translateY(-50%);
                 float: none !important;
                 margin: 0 !important;
@@ -1784,9 +1784,10 @@
             #info .buttons .btn, #info-block .buttons .btn,
             #info .btn-group .btn, #info-block .btn-group .btn {
                 display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-                width: 120px; min-height: var(--nf-touch); height: var(--nf-touch);
-                padding: 0 8px; margin: 3px; line-height: 1; font-size: 13px;
-                white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+                width: auto; min-width: 120px; max-width: 100%;
+                min-height: var(--nf-touch); height: auto;
+                padding: 6px 10px; margin: 3px; line-height: 1.15; font-size: 13px;
+                white-space: normal; overflow: visible; text-overflow: clip;
             }
 
             .nf-pag-fallback a,
