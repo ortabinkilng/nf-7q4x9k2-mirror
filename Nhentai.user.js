@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NHentai Flow
 // @namespace    NEnhanced
-// @version      2.0.1-mobile-v34
+// @version      2.0.1-mobile-v35
 // @description  Flip through gallery pages directly on a card, save galleries to your reading queue, scroll to the next results page, and more. Optimized & mobile-friendly build.
 // @author       ortabinkilng
 // @downloadURL  https://raw.githubusercontent.com/ortabinkilng/nf-7q4x9k2-mirror/main/Nhentai.user.js
@@ -992,7 +992,9 @@
 
         /* Mobile Bottom Sheet Mode for Context Menu */
         .nh-context-menu.is-sheet {
-            left: 8px !important; right: 8px !important; top: auto !important;
+            left: calc(8px + env(safe-area-inset-left, 0px)) !important;
+            right: calc(8px + env(safe-area-inset-right, 0px)) !important;
+            top: auto !important;
             bottom: calc(8px + env(safe-area-inset-bottom, 0px)) !important;
             width: auto; max-width: 480px; margin: 0 auto;
             border-radius: 12px; font-size: 15px; padding: 0;
@@ -1167,7 +1169,7 @@
         .nf-modal-header h2 i { color: var(--nf-accent); }
         .nf-modal-close { flex: none; width: 36px; height: 36px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--nf-muted); font-size: 16px; cursor: pointer; transition: background .12s, color .12s; }
         .nf-modal-close:hover { background: rgba(255,255,255,.08); color: #fff; }
-        .nf-modal-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 4px 12px 16px; -webkit-overflow-scrolling: touch; }
+        .nf-modal-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 4px 12px 16px; padding-left: calc(12px + var(--nf-sal)); padding-right: calc(12px + var(--nf-sar)); -webkit-overflow-scrolling: touch; }
         .nf-section-title { margin: 18px 8px 6px; font-size: 11px; text-align: left; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: var(--nf-muted); }
         .nf-setting-row { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 11px 8px; border-radius: 4px; cursor: pointer; transition: background .12s; min-height: 46px; }
         .nf-setting-row:hover { background: rgba(255,255,255,.04); }
@@ -1210,7 +1212,7 @@
         .nf-footer-actions { display: flex; gap: 8px; }
         @media (max-width: 600px) {
             .nf-modal-overlay { padding: 0; align-items: flex-end; }
-            .nf-modal { max-width: 100%; max-height: 88vh; max-height: 88dvh; border-radius: 14px 14px 0 0; transform: translateY(20px); }
+            .nf-modal { max-width: 100%; max-height: min(88vh, calc(100vh - var(--nf-sat) - 8px)); max-height: min(88dvh, calc(100dvh - var(--nf-sat) - 8px)); border-radius: 14px 14px 0 0; transform: translateY(20px); }
             .nf-modal::before {
                 content: ''; display: block; flex: none; width: 36px; height: 4px; border-radius: 999px;
                 background: rgba(255,255,255,0.24); margin: 8px auto -2px;
@@ -1598,6 +1600,10 @@
             --nf-sar: env(safe-area-inset-right, 0px);
             --nf-touch: 44px;
             --nf-reader-bar-h: 108px;
+            /* Measured from the live nav so the hamburger stays centered if the
+               site changes its native gutter width. */
+            --nf-nav-gutter: 76px;
+            --nf-hamburger-right: 16px;
         }
         @media (pointer: coarse) {
             button, .btn-q-tool, .q-sort-label, .q-discover, .queue-btn-action, .queue-dock-btn,
@@ -1656,7 +1662,7 @@
             nav #hamburger {
                 position: absolute !important;
                 top: 50%;
-                right: calc((76px - var(--nf-touch)) / 2 + var(--nf-sar));
+                right: var(--nf-hamburger-right, 16px);
                 transform: translateY(-50%);
                 float: none !important;
                 margin: 0 !important;
@@ -1671,7 +1677,7 @@
                 border-radius: 8px;
                 touch-action: manipulation;
             }
-            nav #hamburger .line { width: 22px; margin: 3px 0; }
+            nav #hamburger .line { width: min(22px, calc(var(--nf-touch) - 12px)); max-width: 70%; margin: 3px 0; }
             nav #hamburger:focus-visible { outline: 2px solid var(--nf-accent, #ed2553); outline-offset: 2px; }
         }
         @media (max-width: 600px), (pointer: coarse) {
@@ -1683,14 +1689,15 @@
             .queue-dock { bottom: var(--nf-sab); right: 0; left: 0; align-items: stretch; padding: 0; }
             .queue-panel {
                 position: fixed; left: 0; right: 0; bottom: var(--nf-sab); margin: 0;
-                width: auto; max-width: none; border-radius: 14px 14px 0 0;
+                width: auto; max-width: none; border-radius: 14px 14px 0 0; box-sizing: border-box;
+                padding-left: var(--nf-sal); padding-right: var(--nf-sar);
                 max-height: min(72dvh, 620px); display: flex; flex-direction: column;
                 transform: translateY(105%); transition: transform .22s ease-out, opacity .18s ease;
             }
             .queue-panel::before { content: ''; width: 36px; height: 4px; border-radius: 999px; background: rgba(255,255,255,.24); margin: 8px auto 0; flex: none; }
             .queue-panel.is-visible { transform: translateY(0); }
             .queue-list { flex: 1 1 auto; min-height: 0; max-height: none; touch-action: pan-y; }
-            .queue-toggle-btn { align-self: flex-end; margin: 0 12px 12px 0; z-index: 161; }
+            .queue-toggle-btn { align-self: flex-end; margin: 0 calc(12px + var(--nf-sar)) calc(12px + var(--nf-sab)) 0; z-index: 161; }
 
             .nh-context-menu.is-sheet {
                 bottom: 8px !important;
@@ -1741,6 +1748,7 @@
             .nh-ss-quickrail {
                 display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none;
                 -webkit-overflow-scrolling: touch; padding: 6px 12px calc(6px + var(--nf-sab));
+                padding-left: calc(12px + var(--nf-sal)); padding-right: calc(12px + var(--nf-sar));
                 background: #181818;
             }
             .nh-ss-quickrail button {
@@ -1780,14 +1788,20 @@
                 margin: 0 calc(-1 * var(--nf-touch)) 0 0; line-height: var(--nf-touch);
             }
 
+            #info .buttons, #info-block .buttons,
+            #info .btn-group, #info-block .btn-group {
+                display: flex !important; flex-wrap: wrap; align-items: center;
+                justify-content: flex-start; max-width: 100%;
+            }
             .btn-resume-read, .btn-queue-add, .btn-tag-selector, .btn-tag-search,
             #info .buttons .btn, #info-block .buttons .btn,
             #info .btn-group .btn, #info-block .btn-group .btn {
                 display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-                width: auto; min-width: 120px; max-width: 100%;
+                flex: 0 1 auto; box-sizing: border-box;
+                width: auto; min-width: min(120px, 100%); max-width: 100%;
                 min-height: var(--nf-touch); height: auto;
                 padding: 6px 10px; margin: 3px; line-height: 1.15; font-size: 13px;
-                white-space: normal; overflow: visible; text-overflow: clip;
+                white-space: normal; overflow: visible; overflow-wrap: anywhere; text-overflow: clip;
             }
 
             .nf-pag-fallback a,
@@ -7927,6 +7941,7 @@
                 delete form.dataset.savedInit;
                 initSearchFlow();
             }
+            observeNavGutter();
             if (!document.querySelector('.search-slash-hint')) initGlobalShortcuts();
 
             captureNativePagination();
@@ -7994,12 +8009,81 @@
     // 16. INIT & OBSERVERS
     // ==========================================================================
 
+    let navGutterObserver = null;
+    let navGutterResizeHandler = null;
+    let navGutterObservedNav = null;
+
+    function updateNavGutter() {
+        const root = document.documentElement;
+        if (!root) return;
+        const nav = document.querySelector('nav');
+        const form = nav?.querySelector('form.search') || nav?.querySelector('form');
+        const hamburger = nav?.querySelector('#hamburger');
+        const mobileNav = typeof window.matchMedia === 'function'
+            ? window.matchMedia('(max-width: 644px)').matches
+            : window.innerWidth <= 644;
+        if (!nav || !form || !hamburger || !mobileNav) {
+            root.style.removeProperty('--nf-nav-gutter');
+            root.style.removeProperty('--nf-hamburger-right');
+            return;
+        }
+        const navRect = nav.getBoundingClientRect();
+        const formRect = form.getBoundingClientRect();
+        const gutter = navRect.right - formRect.right;
+        if (!Number.isFinite(gutter) || gutter < 44 || gutter > 160 || navRect.width < 200) {
+            root.style.removeProperty('--nf-nav-gutter');
+            root.style.removeProperty('--nf-hamburger-right');
+            return;
+        }
+        const rootStyle = getComputedStyle(root);
+        const safeRight = parseFloat(rootStyle.getPropertyValue('--nf-sar')) || 0;
+        const touch = parseFloat(rootStyle.getPropertyValue('--nf-touch')) || 44;
+        const right = Math.max(0, Math.round((gutter + safeRight - touch) * 5) / 10);
+        root.style.setProperty('--nf-nav-gutter', `${Math.round(gutter)}px`);
+        root.style.setProperty('--nf-hamburger-right', `${right}px`);
+    }
+
+    function observeNavGutter() {
+        const nav = document.querySelector('nav');
+        if (!nav) {
+            if (navGutterObserver) {
+                try { navGutterObserver.disconnect(); } catch (_) {}
+                navGutterObserver = null;
+            }
+            navGutterObservedNav = null;
+            updateNavGutter();
+            return;
+        }
+        if (navGutterObservedNav !== nav) {
+            if (navGutterObserver) {
+                try { navGutterObserver.disconnect(); } catch (_) {}
+                navGutterObserver = null;
+            }
+            navGutterObservedNav = nav;
+            if (typeof ResizeObserver === 'function') {
+                navGutterObserver = new ResizeObserver(() => updateNavGutter());
+                navGutterObserver.observe(nav);
+                const form = nav.querySelector('form.search') || nav.querySelector('form');
+                if (form) navGutterObserver.observe(form);
+            }
+        }
+        updateNavGutter();
+    }
+
+    function installNavGutterObserver() {
+        if (navGutterResizeHandler) return;
+        navGutterResizeHandler = () => observeNavGutter();
+        window.addEventListener('resize', navGutterResizeHandler, { passive: true });
+        window.addEventListener('orientationchange', navGutterResizeHandler, { passive: true });
+    }
+
     function scan() {
         const step = (fn) => {
             try { fn(); } catch (err) { console.error('[NHentai Flow] scan step failed:', fn.name || 'anonymous', err); }
         };
 
         step(initSearchFlow);
+        step(observeNavGutter);
         step(observeGalleryCards);
         step(initReaderMode);
         step(initGalleryPageFeatures);
@@ -8270,6 +8354,7 @@
             ensureCdn,
             initFavClickWatcher,
             initSettingsMenu,
+            installNavGutterObserver,
             runRouteInit,
             initSPARouter,
             initSmartNavigation
