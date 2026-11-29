@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NHentai Flow
 // @namespace    NEnhanced
-// @version      2.0.1-mobile-v32
+// @version      2.0.1-mobile-v33
 // @description  Flip through gallery pages directly on a card, save galleries to your reading queue, scroll to the next results page, and more. Optimized & mobile-friendly build.
 // @author       ortabinkilng
 // @downloadURL  https://raw.githubusercontent.com/ortabinkilng/nf-7q4x9k2-mirror/main/Nhentai.user.js
@@ -1801,6 +1801,20 @@
             .nf-hist-item { min-height: var(--nf-touch); touch-action: manipulation; }
             .nh-context-menu.is-sheet .nh-cm-submenu .nh-cm-item { min-height: var(--nf-touch); }
             .nh-ss-quickrail button { min-height: var(--nf-touch); }
+
+            .nf-q-top-btn {
+                width: var(--nf-touch); height: var(--nf-touch);
+                border-radius: 8px; font-size: 13px; opacity: 0.92;
+            }
+            .nf-q-card-top-btn {
+                display: inline-flex; align-items: center; justify-content: center;
+                min-width: var(--nf-touch); min-height: var(--nf-touch);
+                padding: 0 10px; font-size: 12px;
+            }
+            .nf-range-reset {
+                width: var(--nf-touch); height: var(--nf-touch); min-width: var(--nf-touch);
+            }
+            .nf-setting-select, .nf-setting-input { height: var(--nf-touch); }
 
             body.nf-is-reader:not(.nf-reader-theater) .nf-dock-backdrop { z-index: 999960; }
             body.nf-is-reader:not(.nf-reader-theater) .queue-dock { z-index: 999961; bottom: calc(var(--nf-reader-bar-h) + 4px); }
@@ -4312,6 +4326,7 @@
     let lastPreloadedReaderHref = '';
     let readerBarObserver = null;
     let readerBarResizeHandler = null;
+    let readerBarCleanup = null;
     const readerNextImgCache = new Map();
 
     function isReaderFullscreen() {
@@ -4609,6 +4624,10 @@
             window.removeEventListener('resize', readerBarResizeHandler);
             readerBarResizeHandler = null;
         }
+        if (readerBarCleanup) {
+            unregisterRouteCleanup(readerBarCleanup);
+            readerBarCleanup = null;
+        }
         updateReaderBarHeight();
 
         if (typeof ResizeObserver === 'function' && bar) {
@@ -4618,7 +4637,7 @@
         readerBarResizeHandler = () => updateReaderBarHeight();
         window.addEventListener('resize', readerBarResizeHandler, { passive: true });
 
-        registerRouteCleanup(() => {
+        const cleanup = () => {
             if (readerBarObserver) {
                 try { readerBarObserver.disconnect(); } catch (_) {}
                 readerBarObserver = null;
@@ -4628,7 +4647,10 @@
                 readerBarResizeHandler = null;
             }
             document.documentElement?.style.removeProperty('--nf-reader-bar-h');
-        });
+            if (readerBarCleanup === cleanup) readerBarCleanup = null;
+        };
+        readerBarCleanup = cleanup;
+        registerRouteCleanup(cleanup);
     }
 
     function initReaderMode() {
@@ -5873,6 +5895,7 @@
 
     let searchStorageHandler = null;
     let searchFlowAbort = null;
+    let quickRailRouteCleanup = null;
 
     function initSearchFlow() {
         if (!settings.enableSavedSearch) return;
@@ -5965,7 +5988,13 @@
         const quickRail = document.createElement('div');
         quickRail.className = 'nh-ss-quickrail';
         barContainer.parentNode.insertBefore(quickRail, barContainer.nextSibling);
-        registerRouteCleanup(() => quickRail.remove());
+        if (quickRailRouteCleanup) unregisterRouteCleanup(quickRailRouteCleanup);
+        const cleanupQuickRail = () => {
+            quickRail.remove();
+            if (quickRailRouteCleanup === cleanupQuickRail) quickRailRouteCleanup = null;
+        };
+        quickRailRouteCleanup = cleanupQuickRail;
+        registerRouteCleanup(cleanupQuickRail);
 
         const buildBarHtml = (currentQ) => {
             const isCurrentSaved = currentQ && searchData.saved.includes(currentQ);
@@ -7696,12 +7725,14 @@
                     label.textContent = /Login/.test(err.message) ? 'Login required' : 'Sync failed';
                 } finally {
                     icon.classList.remove('fa-spin');
+                    // Keep the button disabled until the whole sync finishes. A
+                    // multi-page favorites sync can take much longer than the
+                    // status-label reset delay.
+                    setTimeout(() => {
+                        label.textContent = 'Sync Favs';
+                        btn.disabled = false;
+                    }, 2500);
                 }
-
-                setTimeout(() => {
-                    label.textContent = 'Sync Favs';
-                    btn.disabled = false;
-                }, 2500);
             };
         }
 
@@ -7723,6 +7754,9 @@
     const routeCleanups = new Set();
     function registerRouteCleanup(fn) {
         if (typeof fn === 'function') routeCleanups.add(fn);
+    }
+    function unregisterRouteCleanup(fn) {
+        if (typeof fn === 'function') routeCleanups.delete(fn);
     }
     function runRouteCleanups() {
         routeCleanups.forEach(fn => { try { fn(); } catch (_) {} });
