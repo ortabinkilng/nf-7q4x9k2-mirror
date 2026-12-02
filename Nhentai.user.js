@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NHentai Flow
 // @namespace    NEnhanced
-// @version      2.0.1-mobile-v45
+// @version      2.0.1-mobile-v46
 // @description  Flip through gallery pages directly on a card, save galleries to your reading queue, scroll to the next results page, and more. Optimized & mobile-friendly build.
 // @author       ortabinkilng
 // @downloadURL  https://raw.githubusercontent.com/ortabinkilng/nf-7q4x9k2-mirror/main/Nhentai.user.js
@@ -736,7 +736,6 @@
     }
 
     const CONTINUE_SHELF_MAX = 6;
-    const CONTINUE_SHELF_HIDDEN_KEY = 'nhentai_continue_shelf_hidden';
 
     function getContinueShelfItems() {
         const historyById = new Map();
@@ -779,11 +778,9 @@
 
     function initContinueShelf() {
         const existing = document.getElementById('nf-continue-shelf');
-        let shelfHidden = false;
-        try { shelfHidden = sessionStorage.getItem(CONTINUE_SHELF_HIDDEN_KEY) === '1'; } catch (e) {}
         const shouldShow = settings.enableContinueShelf && settings.enableReadProgress &&
             !isReader && !isQueueView() && !/^\/g\/\d+/.test(window.location.pathname) &&
-            !RE_FAV_PATH.test(window.location.pathname) && !shelfHidden;
+            !RE_FAV_PATH.test(window.location.pathname);
         if (!shouldShow) {
             if (existing) existing.remove();
             return;
@@ -846,9 +843,12 @@
 
         const hideBtn = shelf.querySelector('.nf-cs-hide');
         if (hideBtn) {
+            hideBtn.title = 'Disable Continue reading shelf';
             hideBtn.onclick = () => {
-                try { sessionStorage.setItem(CONTINUE_SHELF_HIDDEN_KEY, '1'); } catch (e) {}
+                settings.enableContinueShelf = false;
+                saveSettings();
                 shelf.remove();
+                showToast('Continue reading shelf disabled. Re-enable it in Flow Settings.');
             };
         }
     }
@@ -8453,21 +8453,12 @@
                     settings[key] = nextText[key];
                 });
 
-                let hadHiddenShelf = false;
-                try { hadHiddenShelf = sessionStorage.getItem(CONTINUE_SHELF_HIDDEN_KEY) === '1'; } catch (e) {}
-                if (settings.enableContinueShelf && hadHiddenShelf) {
-                    try { sessionStorage.removeItem(CONTINUE_SHELF_HIDDEN_KEY); } catch (e) {}
-                }
                 closeModal();
-                if (!toggled && !tuned) {
-                    if (settings.enableContinueShelf && hadHiddenShelf) initContinueShelf();
-                    return;
-                }
+                if (!toggled && !tuned) return;
                 saveSettings();
                 if (toggled) {
                     window.location.reload();
                 } else {
-                    if (settings.enableContinueShelf && hadHiddenShelf) initContinueShelf();
                     showToast('Settings saved');
                 }
             };
