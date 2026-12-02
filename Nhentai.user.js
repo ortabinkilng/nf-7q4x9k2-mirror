@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NHentai Flow
 // @namespace    NEnhanced
-// @version      2.0.1-mobile-v42
+// @version      2.0.1-mobile-v43
 // @description  Flip through gallery pages directly on a card, save galleries to your reading queue, scroll to the next results page, and more. Optimized & mobile-friendly build.
 // @author       ortabinkilng
 // @downloadURL  https://raw.githubusercontent.com/ortabinkilng/nf-7q4x9k2-mirror/main/Nhentai.user.js
@@ -152,7 +152,9 @@
         const idx = readHistoryList.findIndex(item => String(item.id) === sid);
         const prev = idx > -1 ? readHistoryList[idx] : null;
         const newTotal = total || prev?.total || metaCache.get(sid)?.total || 0;
-        if (idx === 0 && prev && prev.page === pg && prev.total === newTotal && Date.now() - (prev.ts || 0) < 60000) return;
+        const canEnrichTitle = !!(title && (!prev?.title || prev.title === `#${sid}`));
+        const canEnrichCover = !!(coverUrl && !prev?.coverUrl);
+        if (idx === 0 && prev && prev.page === pg && prev.total === newTotal && Date.now() - (prev.ts || 0) < 60000 && !canEnrichTitle && !canEnrichCover) return;
         const entry = {
             id: sid,
             title: title || prev?.title || metaCache.get(sid)?.title || `#${sid}`,
@@ -173,16 +175,17 @@
         return entry;
     }
 
-    function setReadProgress(id, page, total = 0) {
+    function setReadProgress(id, page, total = 0, title = '', coverUrl = '') {
         const sid = String(id);
         const pg = parseInt(page, 10);
         if (!sid || !Number.isFinite(pg) || pg < 1) return;
         const prev = readProgressMap[sid];
         const knownTotal = total || prev?.total || 0;
-        if (prev && prev.page === pg && prev.total === knownTotal) return;
-        readProgressMap[sid] = { page: pg, total: knownTotal, ts: Date.now() };
-        saveReadProgressMap();
-        recordReadHistory(sid, pg, knownTotal);
+        if (!(prev && prev.page === pg && prev.total === knownTotal)) {
+            readProgressMap[sid] = { page: pg, total: knownTotal, ts: Date.now() };
+            saveReadProgressMap();
+        }
+        recordReadHistory(sid, pg, knownTotal, title, coverUrl);
     }
 
     function clearReadProgress(id) {
@@ -191,6 +194,26 @@
             delete readProgressMap[sid];
             saveReadProgressMap();
         }
+    }
+
+    function getKnownGalleryInfo(id) {
+        const sid = String(id);
+        let meta = null;
+        try { meta = metaCache.get(sid) || metaStoreGet(sid); } catch (e) {}
+        const hist = readHistoryList.find(item => String(item.id) === sid);
+        const q = readingQueue.find(item => String(item.id) === sid);
+        let title = (hist && hist.title) || (meta && meta.title) || (q && q.title) || '';
+        if (!title || title === `#${sid}`) {
+            const domTitle = document.querySelector(SEL.galleryTitle)?.textContent?.trim()
+                || document.querySelector('#info-block h1, #info h1, h1.title, h1')?.textContent?.trim()
+                || '';
+            if (domTitle && domTitle !== 'Reading Queue') title = domTitle;
+        }
+        const coverUrl = (hist && hist.coverUrl) || (meta && meta.cover) || (q && q.coverUrl)
+            || document.querySelector(SEL.bigCover)?.dataset?.src
+            || document.querySelector(SEL.bigCover)?.src
+            || '';
+        return { title: title || '', coverUrl: coverUrl || '' };
     }
 
     let parsedBlacklistCacheKey = null;
@@ -5151,7 +5174,14 @@
         }
 
         if (settings.enableReadProgress) {
-            setReadProgress(gid, page, total);
+            const known = getKnownGalleryInfo(gid);
+            setReadProgress(gid, page, total, known.title, known.coverUrl);
+            if ((!known.title || !known.coverUrl) && !metaCache.has(gid)) {
+                getMeta(gid).then(meta => {
+                    if (!meta) return;
+                    setReadProgress(gid, page, total || meta.total || 0, meta.title || '', meta.cover || '');
+                }).catch(() => {});
+            }
         }
 
         if (settings.autoRemoveCompletedQueue && settings.enableQueue && total > 0 && page >= total && isQueued(gid)) {
@@ -5166,7 +5196,8 @@
                 if (settings.enableReadProgress) {
                     const cur = getReadProgress(gid);
                     if (cur && cur.page === page && !cur.total) {
-                        setReadProgress(gid, page, meta.total);
+                        const known = getKnownGalleryInfo(gid);
+                        setReadProgress(gid, page, meta.total, known.title || meta.title || '', known.coverUrl || meta.cover || '');
                     }
                 }
                 if (settings.autoRemoveCompletedQueue && settings.enableQueue && page >= meta.total && isQueued(gid)) {
