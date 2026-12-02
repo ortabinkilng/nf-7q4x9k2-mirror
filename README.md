@@ -20,16 +20,19 @@ A mobile-first userscript for nhentai that adds queueing, reading progress, filt
 - Filter queue by status: **All / Reading / Unread / Finished / Pages**.
 - Pin important items to the top.
 - Manual reorder mode (up/down) and sort modes.
+- **Resume Next** quick action (jumps to the next in-progress/unread item in the current queue view).
 - Quick actions: copy IDs, copy pages, remove read, clear, history.
 
 ### Reading
 - Continue reading memory/resume badges.
 - Continue Reading shelf on listing pages for in-progress galleries.
 - Reader improvements for mobile (tap/swipe controls, theater behavior, end prompt, etc., depending on settings).
+- Private local notes on gallery pages (also visible in queue/history details).
 
 ### Blacklist
 - Dim or hide cards matching blacklist rules.
-- Rule manager in Flow Settings (add/remove/clear).
+- Rule manager in Flow Settings (add/remove/clear/toggle mute).
+- Temporarily disable a rule without deleting it (mute toggle).
 - One-tap block buttons on tags.
 - Supports typed rules like `tag:...`, `artist:...`, `group:...`, `parody:...`, `character:...`, `language:...`, `category:...`, `title:...`, or plain words.
 
@@ -41,11 +44,13 @@ A mobile-first userscript for nhentai that adds queueing, reading progress, filt
 ### Data & Privacy
 - Flow data is stored **locally in your browser** (localStorage/IndexedDB where used).
 - Flow Settings includes **Export / Import / Sync / Stats** tools.
+- Stats includes reading sessions, optional daily/weekly goals, and a backup health indicator (last export reminder).
+- Backups include settings, queue, searches, favorites, progress/history, page counts, and private gallery notes.
 - No external account is required by the script itself.
 
 ## Tips
 
-- **Continue shelf missing?** If you used the shelf “Hide” button, open Flow Settings and tap **Save** (with Continue reading shelf enabled) to bring it back for the session.
+- **Continue shelf missing?** If you used the shelf “Hide” button, it disables the Continue reading shelf setting. Re-enable “Continue reading shelf” in Flow Settings and save.
 - **Missing title/cover in shelf?** Open the gallery once; the script will capture/enrich local metadata for future display.
 - **Page counts:** some page-count behavior depends on your settings and explicit reveal behavior.
 - **Mobile layout:** the script is designed for mobile; if a UI element looks off after an update, refresh the page and ensure you’re on the latest script version.
