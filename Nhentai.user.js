@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NHentai Flow
 // @namespace    NEnhanced
-// @version      2.0.1-mobile-v43
+// @version      2.0.1-mobile-v44
 // @description  Flip through gallery pages directly on a card, save galleries to your reading queue, scroll to the next results page, and more. Optimized & mobile-friendly build.
 // @author       ortabinkilng
 // @downloadURL  https://raw.githubusercontent.com/ortabinkilng/nf-7q4x9k2-mirror/main/Nhentai.user.js
@@ -8453,12 +8453,21 @@
                     settings[key] = nextText[key];
                 });
 
+                let hadHiddenShelf = false;
+                try { hadHiddenShelf = sessionStorage.getItem(CONTINUE_SHELF_HIDDEN_KEY) === '1'; } catch (e) {}
+                if (settings.enableContinueShelf && hadHiddenShelf) {
+                    try { sessionStorage.removeItem(CONTINUE_SHELF_HIDDEN_KEY); } catch (e) {}
+                }
                 closeModal();
-                if (!toggled && !tuned) return;
+                if (!toggled && !tuned) {
+                    if (settings.enableContinueShelf && hadHiddenShelf) initContinueShelf();
+                    return;
+                }
                 saveSettings();
                 if (toggled) {
                     window.location.reload();
                 } else {
+                    if (settings.enableContinueShelf && hadHiddenShelf) initContinueShelf();
                     showToast('Settings saved');
                 }
             };
