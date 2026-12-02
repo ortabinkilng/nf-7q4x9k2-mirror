@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NHentai Flow
 // @namespace    NEnhanced
-// @version      2.0.1-mobile-v46
+// @version      2.0.1-mobile-v47
 // @description  Flip through gallery pages directly on a card, save galleries to your reading queue, scroll to the next results page, and more. Optimized & mobile-friendly build.
 // @author       ortabinkilng
 // @downloadURL  https://raw.githubusercontent.com/ortabinkilng/nf-7q4x9k2-mirror/main/Nhentai.user.js
@@ -203,16 +203,26 @@
         const hist = readHistoryList.find(item => String(item.id) === sid);
         const q = readingQueue.find(item => String(item.id) === sid);
         let title = (hist && hist.title) || (meta && meta.title) || (q && q.title) || '';
+        let titleSel = 'h1.title';
+        let coverSel = '#cover img';
+        try { if (typeof SEL !== 'undefined' && SEL) { titleSel = SEL.galleryTitle || titleSel; coverSel = SEL.bigCover || coverSel; } } catch (e) {}
         if (!title || title === `#${sid}`) {
-            const domTitle = document.querySelector(SEL.galleryTitle)?.textContent?.trim()
-                || document.querySelector('#info-block h1, #info h1, h1.title, h1')?.textContent?.trim()
-                || '';
+            let domTitle = '';
+            try {
+                domTitle = document.querySelector(titleSel)?.textContent?.trim()
+                    || document.querySelector('#info-block h1, #info h1, h1.title, h1')?.textContent?.trim()
+                    || '';
+            } catch (e) {}
             if (domTitle && domTitle !== 'Reading Queue') title = domTitle;
         }
-        const coverUrl = (hist && hist.coverUrl) || (meta && meta.cover) || (q && q.coverUrl)
-            || document.querySelector(SEL.bigCover)?.dataset?.src
-            || document.querySelector(SEL.bigCover)?.src
-            || '';
+        let coverUrl = (hist && hist.coverUrl) || (meta && meta.cover) || (q && q.coverUrl) || '';
+        if (!coverUrl) {
+            try {
+                coverUrl = document.querySelector(coverSel)?.dataset?.src
+                    || document.querySelector(coverSel)?.src
+                    || '';
+            } catch (e) {}
+        }
         return { title: title || '', coverUrl: coverUrl || '' };
     }
 
@@ -797,9 +807,25 @@
             return;
         }
 
+        const shelfKey = items.map(i => `${i.id}:${i.page}:${i.total}:${i.coverUrl}:${i.title}`).join('|') + `|nt=${settings.openInNewTab ? 1 : 0}`;
+        if (existing && existing.isConnected && existing.dataset.shelfKey === shelfKey) {
+            const filterBar = document.getElementById('nf-grid-filter-bar');
+            const anchor = (filterBar && filterBar.parentNode === firstContainer?.parentNode) ? filterBar : firstContainer;
+            if (anchor && anchor.parentNode) {
+                const shouldBeAfter = (filterBar && filterBar.parentNode === firstContainer.parentNode) ? filterBar : null;
+                if (shouldBeAfter && existing.previousElementSibling !== shouldBeAfter) {
+                    shouldBeAfter.insertAdjacentElement('afterend', existing);
+                } else if (!shouldBeAfter && firstContainer && firstContainer.parentNode && existing.nextElementSibling !== firstContainer) {
+                    firstContainer.parentNode.insertBefore(existing, firstContainer);
+                }
+            }
+            return;
+        }
+
         const shelf = existing || document.createElement('section');
         shelf.id = 'nf-continue-shelf';
         shelf.className = 'nf-continue-shelf';
+        shelf.dataset.shelfKey = shelfKey;
         shelf.innerHTML = `
             <div class="nf-cs-head">
                 <span class="nf-cs-title"><i class="fa fa-play-circle"></i> Continue reading</span>
@@ -949,6 +975,7 @@
         }
         parsedBlacklistCacheKey = null;
         if (typeof initGridQuickFilterBar === 'function') initGridQuickFilterBar();
+        if (typeof initContinueShelf === 'function') initContinueShelf();
         if (typeof updateAllMarkers === 'function') updateAllMarkers();
         if (/^\/g\/\d+\/?$/.test(window.location.pathname) && typeof initGalleryPageFeatures === 'function') {
             initGalleryPageFeatures();
@@ -2832,8 +2859,11 @@
     }
 
     function initQueueWidget() {
-        if (!settings.enableQueue) return;
         const queueDock = document.querySelector('.queue-dock');
+        if (!settings.enableQueue) {
+            if (queueDock) queueDock.style.display = 'none';
+            return;
+        }
         if (queueDock) {
             queueDock.style.display = isReader ? 'none' : 'flex';
             return;
