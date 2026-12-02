@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NHentai Flow
 // @namespace    NEnhanced
-// @version      2.0.1-mobile-v40
+// @version      2.0.1-mobile-v41
 // @description  Flip through gallery pages directly on a card, save galleries to your reading queue, scroll to the next results page, and more. Optimized & mobile-friendly build.
 // @author       ortabinkilng
 // @downloadURL  https://raw.githubusercontent.com/ortabinkilng/nf-7q4x9k2-mirror/main/Nhentai.user.js
@@ -1436,6 +1436,17 @@
             .nf-setting-select, .nf-setting-input { font-size: 16px; height: 40px; }
         }
         .nf-data-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 0 8px; }
+        .nf-stats-hero { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; padding: 6px 2px 10px; }
+        .nf-stats-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 0 2px 12px; }
+        .nf-stat-card { background: #333; border: 1px solid #3f3f3f; border-radius: 10px; padding: 12px; min-width: 0; }
+        .nf-stat-card.is-hero { background: linear-gradient(180deg, #363636 0%, #313131 100%); border-color: #454545; }
+        .nf-stat-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+        .nf-stat-icon { width: 28px; height: 28px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; background: rgba(237, 37, 83, 0.14); color: #ff6b8d; font-size: 12px; flex: none; }
+        .nf-stat-value { font-size: 20px; line-height: 1.1; font-weight: 800; color: #fff; letter-spacing: -0.02em; word-break: break-word; }
+        .nf-stat-card.is-hero .nf-stat-value { font-size: 22px; }
+        .nf-stat-label { font-size: 11px; font-weight: 700; color: #b7b7b7; text-transform: uppercase; letter-spacing: 0.04em; line-height: 1.3; }
+        .nf-stat-sub { margin-top: 4px; font-size: 12px; color: #949494; line-height: 1.35; }
+        .nf-stats-note { font-size: 12px; color: #999; line-height: 1.5; margin: 0; padding: 2px 2px 0; }
         .nf-btn { -webkit-appearance: none; appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; padding: 9px 14px; border: none; border-radius: 4px; background: #2a2a2a; color: var(--nf-text); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; transition: background .12s, border-color .12s; }
         .nf-btn:hover:not(:disabled) { background: #343434; }
         .nf-btn:disabled { opacity: .6; cursor: default; }
@@ -1453,6 +1464,8 @@
             }
             .nf-modal-footer { padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px)); }
             .nf-data-grid { grid-template-columns: 1fr; }
+            .nf-stats-hero { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .nf-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         }
 
         /* --- GALLERY PAGE BTN --- */
@@ -2014,6 +2027,7 @@
         }
         @media (max-width: 360px) {
             .nf-data-grid { grid-template-columns: 1fr; }
+            .nf-stats-hero, .nf-stats-grid { grid-template-columns: 1fr; }
         }
         @media (max-width: 644px) {
             nav #hamburger {
@@ -7591,34 +7605,55 @@
             ? `${new Date(`${mostActive[0]}T00:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} · ${mostActive[1].size}`
             : '—';
 
-        const rows = [
-            ['Favorites', favCache.size],
-            ['Queued galleries', readingQueue.length],
-            ['Saved searches', savedCount],
-            ['Galleries in progress', inProgress],
-            ['Completed galleries', completed],
-            ['Pages reached (local)', pagesReached],
-            ['Reading streak', `${streak} ${streak === 1 ? 'day' : 'days'}`],
-            ['Most active day', mostActiveLabel],
-            ['Active days', activityByDay.size],
-            ['Recently viewed', readHistoryList.length],
-            ['Cached metadata', metaIds.size],
-            ['Known page counts', knownTotals],
-            ['Persistent page counts', Object.keys(pageCountCache).length],
-            ['Blacklist rules', getRawBlacklistEntries().length]
+        const fmtNum = (n) => Number(n || 0).toLocaleString();
+        const hero = [
+            { icon: 'fa-book-open', label: 'In Progress', value: fmtNum(inProgress), sub: 'Galleries being read' },
+            { icon: 'fa-check-circle', label: 'Completed', value: fmtNum(completed), sub: 'Finished to last page' },
+            { icon: 'fa-file-alt', label: 'Pages Reached', value: fmtNum(pagesReached), sub: 'Local reading progress' },
+            { icon: 'fa-fire', label: 'Streak', value: `${fmtNum(streak)}d`, sub: streak === 1 ? '1 day active' : `${fmtNum(streak)} days active` }
+        ];
+        const details = [
+            { icon: 'fa-heart', label: 'Favorites', value: fmtNum(favCache.size) },
+            { icon: 'fa-clock', label: 'Queue', value: fmtNum(readingQueue.length) },
+            { icon: 'fa-search', label: 'Saved Searches', value: fmtNum(savedCount) },
+            { icon: 'fa-history', label: 'Recently Viewed', value: fmtNum(readHistoryList.length) },
+            { icon: 'fa-calendar-day', label: 'Most Active Day', value: escHtml(mostActiveLabel) },
+            { icon: 'fa-calendar-alt', label: 'Active Days', value: fmtNum(activityByDay.size) },
+            { icon: 'fa-database', label: 'Cached Metadata', value: fmtNum(metaIds.size) },
+            { icon: 'fa-book', label: 'Known Page Counts', value: fmtNum(knownTotals) },
+            { icon: 'fa-hdd', label: 'Persistent Page Counts', value: fmtNum(Object.keys(pageCountCache).length) },
+            { icon: 'fa-ban', label: 'Blacklist Rules', value: fmtNum(getRawBlacklistEntries().length) }
         ];
 
         overlay.innerHTML = `
             <div class="nf-modal" role="dialog" aria-modal="true" aria-labelledby="nf-stats-title" tabindex="-1">
                 <div class="nf-modal-header">
-                    <h2 id="nf-stats-title"><i class="fa fa-chart-bar"></i> Flow data summary</h2>
+                    <h2 id="nf-stats-title"><i class="fa fa-chart-bar"></i> Flow Data Summary</h2>
                     <button type="button" class="nf-modal-close" aria-label="Close"><i class="fa fa-times"></i></button>
                 </div>
                 <div class="nf-modal-body">
-                    <div style="display:grid;grid-template-columns:1fr auto;gap:8px 18px;padding:6px 2px 14px;font-size:13px;">
-                        ${rows.map(([label, value]) => `<span style="color:#aaa;">${label}</span><strong style="text-align:right;">${value}</strong>`).join('')}
+                    <div class="nf-stats-hero">
+                        ${hero.map(item => `
+                            <div class="nf-stat-card is-hero">
+                                <div class="nf-stat-top">
+                                    <span class="nf-stat-label">${item.label}</span>
+                                    <span class="nf-stat-icon"><i class="fa ${item.icon}"></i></span>
+                                </div>
+                                <div class="nf-stat-value">${item.value}</div>
+                                <div class="nf-stat-sub">${escHtml(item.sub)}</div>
+                            </div>`).join('')}
                     </div>
-                    <p style="font-size:12px;color:#999;line-height:1.5;margin:0;">
+                    <div class="nf-stats-grid">
+                        ${details.map(item => `
+                            <div class="nf-stat-card">
+                                <div class="nf-stat-top">
+                                    <span class="nf-stat-label">${item.label}</span>
+                                    <span class="nf-stat-icon"><i class="fa ${item.icon}"></i></span>
+                                </div>
+                                <div class="nf-stat-value" style="font-size:18px">${item.value}</div>
+                            </div>`).join('')}
+                    </div>
+                    <p class="nf-stats-note">
                         Everything is stored locally in this browser. Use Export to keep a backup before clearing site data.
                     </p>
                 </div>
