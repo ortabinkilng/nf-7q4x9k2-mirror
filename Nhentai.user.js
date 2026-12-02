@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NHentai Flow
 // @namespace    NEnhanced
-// @version      2.0.1-mobile-v41
+// @version      2.0.1-mobile-v42
 // @description  Flip through gallery pages directly on a card, save galleries to your reading queue, scroll to the next results page, and more. Optimized & mobile-friendly build.
 // @author       ortabinkilng
 // @downloadURL  https://raw.githubusercontent.com/ortabinkilng/nf-7q4x9k2-mirror/main/Nhentai.user.js
@@ -720,6 +720,10 @@
         readHistoryList.forEach(entry => {
             if (entry && entry.id != null) historyById.set(String(entry.id), entry);
         });
+        const queueById = new Map();
+        readingQueue.forEach(item => {
+            if (item && item.id != null) queueById.set(String(item.id), item);
+        });
 
         const items = [];
         Object.entries(readProgressMap).forEach(([id, prog]) => {
@@ -729,15 +733,20 @@
             const total = Number(prog.total) || (meta && meta.total) || getCachedPageCount(id) || 0;
             if (total > 0 && prog.page >= total) return;
 
-            const hist = historyById.get(String(id));
+            const sid = String(id);
+            const hist = historyById.get(sid);
+            const q = queueById.get(sid);
+            const title = (hist && hist.title) || (meta && meta.title) || (q && q.title) || `#${sid}`;
+            const coverUrl = (hist && hist.coverUrl) || (meta && meta.cover) || (q && q.coverUrl) || '';
+            const galleryUrl = (hist && hist.galleryUrl) || (q && q.galleryUrl) || `${location.origin}/g/${sid}/`;
             items.push({
-                id: String(id),
+                id: sid,
                 page: prog.page,
                 total,
                 ts: Number(prog.ts) || Number(hist && hist.ts) || 0,
-                title: (hist && hist.title) || (meta && meta.title) || `#${id}`,
-                coverUrl: (hist && hist.coverUrl) || (meta && meta.cover) || '',
-                galleryUrl: (hist && hist.galleryUrl) || `${location.origin}/g/${id}/`
+                title,
+                coverUrl,
+                galleryUrl
             });
         });
 
@@ -804,6 +813,13 @@
                 firstContainer.parentNode.insertBefore(shelf, firstContainer);
             }
         }
+
+        shelf.querySelectorAll('.nf-cs-cover img').forEach(img => {
+            img.addEventListener('error', () => {
+                const wrap = img.closest('.nf-cs-cover');
+                if (wrap) wrap.innerHTML = '<span class="nf-cs-cover-fallback"><i class="fa fa-book"></i></span>';
+            }, { once: true });
+        });
 
         const hideBtn = shelf.querySelector('.nf-cs-hide');
         if (hideBtn) {
