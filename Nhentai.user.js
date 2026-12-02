@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NHentai Flow
 // @namespace    NEnhanced
-// @version      2.0.1-mobile-v36
+// @version      2.0.1-mobile-v37
 // @description  Flip through gallery pages directly on a card, save galleries to your reading queue, scroll to the next results page, and more. Optimized & mobile-friendly build.
 // @author       ortabinkilng
 // @downloadURL  https://raw.githubusercontent.com/ortabinkilng/nf-7q4x9k2-mirror/main/Nhentai.user.js
@@ -52,7 +52,8 @@
         readerAutoHideButtons: false,
         readerEndPrompt: true,
         enableGridQuickFilter: true,
-        enableReadHistory: true
+        enableReadHistory: true,
+        enableContinueShelf: true
     };
 
     const NUM_LIMITS = {
@@ -194,13 +195,10 @@
 
     let parsedBlacklistCacheKey = null;
     let parsedBlacklistRules = [];
+    const BLACKLIST_TYPES = new Set(['any', 'tag', 'artist', 'group', 'parody', 'character', 'language', 'category', 'title']);
 
-    function getBlacklistRules() {
-        if (!settings.enableBlacklist || !settings.blacklistTerms) return [];
-        const raw = String(settings.blacklistTerms);
-        if (raw === parsedBlacklistCacheKey) return parsedBlacklistRules;
-        parsedBlacklistCacheKey = raw;
-        parsedBlacklistRules = raw
+    function parseBlacklistTerms(raw) {
+        return String(raw || '')
             .split(/[,\n]+/)
             .map(entry => entry.trim().toLowerCase())
             .filter(Boolean)
@@ -210,7 +208,140 @@
                 return { type: 'any', term: entry.replace(/^["']|["']$/g, '').trim() };
             })
             .filter(r => r.term.length > 0);
+    }
+
+    function getBlacklistRules() {
+        if (!settings.enableBlacklist || !settings.blacklistTerms) return [];
+        const raw = String(settings.blacklistTerms);
+        if (raw === parsedBlacklistCacheKey) return parsedBlacklistRules;
+        parsedBlacklistCacheKey = raw;
+        parsedBlacklistRules = parseBlacklistTerms(raw);
         return parsedBlacklistRules;
+    }
+
+    function getRawBlacklistEntries() {
+        return String(settings.blacklistTerms || '')
+            .split(/[,\n]+/)
+            .map(entry => entry.trim())
+            .filter(Boolean);
+    }
+
+    function normalizeBlacklistEntry(type, term) {
+        const kind = BLACKLIST_TYPES.has(type) ? type : 'any';
+        const clean = String(term || '')
+            .replace(/^["']|["']$/g, '')
+            .replace(/[,\n]+/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        if (!clean) return '';
+        return kind === 'any' ? clean : `${kind}:${clean}`;
+    }
+
+    function addBlacklistRule(type, term) {
+        const entry = normalizeBlacklistEntry(type, term);
+        if (!entry) return false;
+        const list = getRawBlacklistEntries();
+        if (list.some(existing => existing.toLowerCase() === entry.toLowerCase())) return false;
+        list.push(entry);
+        settings.blacklistTerms = list.join(', ');
+        parsedBlacklistCacheKey = null;
+        saveSettings();
+        return true;
+    }
+
+    function removeBlacklistRule(entry) {
+        const key = String(entry || '').trim().toLowerCase();
+        if (!key) return false;
+        const list = getRawBlacklistEntries();
+        const next = list.filter(existing => existing.toLowerCase() !== key);
+        if (next.length === list.length) return false;
+        settings.blacklistTerms = next.join(', ');
+        parsedBlacklistCacheKey = null;
+        saveSettings();
+        return true;
+    }
+
+    function blacklistEntryLabel(entry) {
+        const parsed = parseBlacklistTerms(entry)[0];
+        if (!parsed) return String(entry || '');
+        return parsed.type === 'any' ? parsed.term : `${parsed.type}:${parsed.term}`;
+    }
+
+    function renderBlacklistRuleManager(container) {
+        if (!container) return;
+        const entries = getRawBlacklistEntries();
+        const typeOptions = [
+            ['any', 'Any word/tag'],
+            ['tag', 'Tag'],
+            ['artist', 'Artist'],
+            ['group', 'Group'],
+            ['parody', 'Parody'],
+            ['character', 'Character'],
+            ['language', 'Language'],
+            ['category', 'Category'],
+            ['title', 'Title']
+        ];
+        container.innerHTML = `
+            <div class="nf-bl-manager">
+                <div class="nf-bl-rules">
+                    ${entries.length
+                        ? entries.map(entry => {
+                            const label = blacklistEntryLabel(entry);
+                            return `<span class="nf-bl-rule"><span class="nf-bl-rule-label">${escHtml(label)}</span><button type="button" class="nf-bl-rule-remove" data-rule="${escHtml(entry)}" title="Remove rule" aria-label="Remove ${escHtml(label)}"><i class="fa fa-times"></i></button></span>`;
+                        }).join('')
+                        : '<span class="nf-bl-empty">No blocked terms yet. Add one below, or use the block button on a tag.</span>'}
+                </div>
+                <div class="nf-bl-add-row">
+                    <select class="nf-bl-type" aria-label="Rule type">
+                        ${typeOptions.map(([value, label]) => `<option value="${value}">${label}</option>`).join('')}
+                    </select>
+                    <input type="text" class="nf-bl-term" placeholder="Tag, artist, or word..." autocomplete="off" spellcheck="false" aria-label="Blocked term">
+                    <button type="button" class="nf-btn nf-bl-add-btn"><i class="fa fa-plus"></i> Add</button>
+                </div>
+                ${entries.length ? '<button type="button" class="nf-bl-clear-all">Clear all rules</button>' : ''}
+            </div>
+        `;
+
+        const addRule = () => {
+            const typeSel = container.querySelector('.nf-bl-type');
+            const termInput = container.querySelector('.nf-bl-term');
+            if (!typeSel || !termInput) return;
+            const term = termInput.value.trim();
+            if (!term) { termInput.focus(); return; }
+            const added = addBlacklistRule(typeSel.value, term);
+            if (!added) showToast('That rule is already on the list');
+            renderBlacklistRuleManager(container);
+            container.querySelector('.nf-bl-term')?.focus();
+        };
+
+        const addBtn = container.querySelector('.nf-bl-add-btn');
+        if (addBtn) addBtn.onclick = addRule;
+        const termInput = container.querySelector('.nf-bl-term');
+        if (termInput) {
+            termInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    addRule();
+                }
+            });
+        }
+        container.querySelectorAll('.nf-bl-rule-remove').forEach(btn => {
+            btn.onclick = () => {
+                removeBlacklistRule(btn.dataset.rule);
+                renderBlacklistRuleManager(container);
+            };
+        });
+        const clearBtn = container.querySelector('.nf-bl-clear-all');
+        if (clearBtn) {
+            clearBtn.onclick = () => {
+                if (!confirm('Remove all blacklist rules?')) return;
+                settings.blacklistTerms = '';
+                parsedBlacklistCacheKey = null;
+                saveSettings();
+                renderBlacklistRuleManager(container);
+            };
+        }
     }
 
     function matchBlacklistReason(caption, meta, rules) {
@@ -581,6 +712,104 @@
         applyGridQuickFilter();
     }
 
+    const CONTINUE_SHELF_MAX = 6;
+    const CONTINUE_SHELF_HIDDEN_KEY = 'nhentai_continue_shelf_hidden';
+
+    function getContinueShelfItems() {
+        const historyById = new Map();
+        readHistoryList.forEach(entry => {
+            if (entry && entry.id != null) historyById.set(String(entry.id), entry);
+        });
+
+        const items = [];
+        Object.entries(readProgressMap).forEach(([id, prog]) => {
+            if (!prog || typeof prog.page !== 'number' || prog.page <= 1) return;
+            let meta = null;
+            try { meta = metaCache.get(id) || metaStoreGet(id); } catch (e) {}
+            const total = Number(prog.total) || (meta && meta.total) || getCachedPageCount(id) || 0;
+            if (total > 0 && prog.page >= total) return;
+
+            const hist = historyById.get(String(id));
+            items.push({
+                id: String(id),
+                page: prog.page,
+                total,
+                ts: Number(prog.ts) || Number(hist && hist.ts) || 0,
+                title: (hist && hist.title) || (meta && meta.title) || `#${id}`,
+                coverUrl: (hist && hist.coverUrl) || (meta && meta.cover) || '',
+                galleryUrl: (hist && hist.galleryUrl) || `${location.origin}/g/${id}/`
+            });
+        });
+
+        items.sort((a, b) => b.ts - a.ts);
+        return items.slice(0, CONTINUE_SHELF_MAX);
+    }
+
+    function initContinueShelf() {
+        const existing = document.getElementById('nf-continue-shelf');
+        let shelfHidden = false;
+        try { shelfHidden = sessionStorage.getItem(CONTINUE_SHELF_HIDDEN_KEY) === '1'; } catch (e) {}
+        const shouldShow = settings.enableContinueShelf && settings.enableReadProgress &&
+            !isReader && !isQueueView() && !/^\/g\/\d+/.test(window.location.pathname) &&
+            !RE_FAV_PATH.test(window.location.pathname) && !shelfHidden;
+        if (!shouldShow) {
+            if (existing) existing.remove();
+            return;
+        }
+
+        const items = getContinueShelfItems();
+        const firstContainer = document.querySelector('#content .index-container:not(.index-popular)');
+        if (!items.length || !firstContainer || !firstContainer.parentNode) {
+            if (existing) existing.remove();
+            return;
+        }
+
+        const shelf = existing || document.createElement('section');
+        shelf.id = 'nf-continue-shelf';
+        shelf.className = 'nf-continue-shelf';
+        shelf.innerHTML = `
+            <div class="nf-cs-head">
+                <span class="nf-cs-title"><i class="fa fa-play-circle"></i> Continue reading</span>
+                <button type="button" class="nf-cs-hide" title="Hide this row for now">Hide</button>
+            </div>
+            <div class="nf-cs-track">
+                ${items.map(item => {
+                    const pct = item.total > 0 ? Math.max(2, Math.min(100, Math.round((item.page / item.total) * 100))) : 0;
+                    const href = item.page > 1 ? `/g/${encodeURIComponent(item.id)}/${item.page}/` : item.galleryUrl;
+                    const coverSrc = item.coverUrl ? escHtml(safeUrl(item.coverUrl)) : '';
+                    const cover = coverSrc
+                        ? `<img src="${coverSrc}" alt="" loading="lazy">`
+                        : '<span class="nf-cs-cover-fallback"><i class="fa fa-book"></i></span>';
+                    return `<a class="nf-cs-item" href="${escHtml(href)}"${settings.openInNewTab ? ' target="_blank" rel="noopener noreferrer"' : ''} title="${escHtml(item.title)}">
+                        <span class="nf-cs-cover">${cover}</span>
+                        <span class="nf-cs-info">
+                            <span class="nf-cs-name">${escHtml(item.title)}</span>
+                            <span class="nf-cs-progress">Page ${item.page}${item.total ? ` / ${item.total}` : ''}</span>
+                        </span>
+                        <span class="nf-cs-bar"><span style="width:${pct}%"></span></span>
+                    </a>`;
+                }).join('')}
+            </div>
+        `;
+
+        if (!existing) {
+            const filterBar = document.getElementById('nf-grid-filter-bar');
+            if (filterBar && filterBar.parentNode === firstContainer.parentNode) {
+                filterBar.insertAdjacentElement('afterend', shelf);
+            } else {
+                firstContainer.parentNode.insertBefore(shelf, firstContainer);
+            }
+        }
+
+        const hideBtn = shelf.querySelector('.nf-cs-hide');
+        if (hideBtn) {
+            hideBtn.onclick = () => {
+                try { sessionStorage.setItem(CONTINUE_SHELF_HIDDEN_KEY, '1'); } catch (e) {}
+                shelf.remove();
+            };
+        }
+    }
+
     const SEL = {
         content: '#content',
         nav: 'nav',
@@ -901,7 +1130,7 @@
     let favCache = new Set(readList('nhentai_flow_favs'));
     let saveQueueTimeout;
     let queueDirty = false;
-    const QUEUE_SORT_MODES = new Set(['newest', 'oldest', 'shuffle', 'shortest', 'longest']);
+    const QUEUE_SORT_MODES = new Set(['newest', 'oldest', 'manual', 'shuffle', 'shortest', 'longest']);
     const QUEUE_PAGE_SORTS = new Set(['shortest', 'longest']);
     let currentSortMode = 'newest';
     try {
@@ -910,9 +1139,10 @@
     } catch (e) {}
     let dockCurrentPage = 1;
     let dockFilterQuery = '';
+    let dockFilterStatus = 'all';
     const DOCK_ITEMS_PER_PAGE = 12;
     function dockTotalPages() {
-        return Math.max(1, Math.ceil(filterQueueList(readingQueue, dockFilterQuery).length / DOCK_ITEMS_PER_PAGE));
+        return Math.max(1, Math.ceil(filterQueueList(readingQueue, dockFilterQuery, dockFilterStatus).length / DOCK_ITEMS_PER_PAGE));
     }
     let isReader = false;
 
@@ -1458,6 +1688,58 @@
         .nf-bl-placeholder:hover { background: rgba(34, 34, 34, 0.96); color: #fff; border-color: #ed2553; }
         .nf-bl-placeholder i { font-size: 18px; color: #ed2553; }
         .nf-bl-placeholder small { font-size: 10px; color: #777; }
+        .nf-tag-chip { display: inline-flex; align-items: stretch; margin: 1.5px; vertical-align: middle; max-width: 100%; }
+        .nf-tag-chip .tag-pill { margin: 0; border-radius: .3em 0 0 .3em; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+        .nf-tag-block-mini {
+            border: none; border-radius: 0 .3em .3em 0; background: #542424; color: #f0a6a6;
+            font-size: 10px; width: 20px; min-width: 20px; cursor: pointer; padding: 0;
+            display: inline-flex; align-items: center; justify-content: center;
+            transition: background .12s, color .12s;
+        }
+        .nf-tag-block-mini:hover, .nf-tag-block-mini:focus-visible { background: #8a2b2b; color: #fff; }
+        .nf-tag-block-standalone {
+            border-radius: 4px; width: 22px; min-width: 22px; height: 22px;
+            margin-left: 3px; vertical-align: middle;
+        }
+        @media (pointer: coarse) {
+            .nf-tag-block-mini { width: 30px; min-width: 30px; font-size: 12px; }
+            .nf-tag-block-standalone { height: 30px; }
+        }
+        .nf-bl-manager { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
+        .nf-bl-rules { display: flex; flex-wrap: wrap; gap: 6px; }
+        .nf-bl-rule {
+            display: inline-flex; align-items: stretch; border-radius: 4px; overflow: hidden;
+            background: #3a2323; border: 1px solid #5c3030;
+        }
+        .nf-bl-rule-label { padding: 4px 8px; font-size: 11px; color: #f0c0c0; display: inline-flex; align-items: center; }
+        .nf-bl-rule-remove {
+            border: none; background: rgba(0,0,0,.2); color: #e08a8a; cursor: pointer;
+            width: 26px; display: inline-flex; align-items: center; justify-content: center;
+            font-size: 11px; padding: 0;
+        }
+        .nf-bl-rule-remove:hover { background: #7a2c2c; color: #fff; }
+        .nf-bl-empty { font-size: 11px; color: #888; font-style: italic; }
+        .nf-bl-add-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+        .nf-bl-type, .nf-bl-term {
+            height: 34px; background: #262626; border: 1px solid #3a3a3a; border-radius: 4px;
+            color: #eaeaea; font-size: 12px; padding: 0 8px;
+        }
+        .nf-bl-type { flex: 0 0 auto; max-width: 40%; }
+        .nf-bl-term { flex: 1 1 120px; min-width: 100px; }
+        .nf-bl-term:focus, .nf-bl-type:focus { outline: none; border-color: #5b26ed; }
+        .nf-bl-add-btn { flex: 0 0 auto; height: 34px; padding: 0 12px; }
+        .nf-bl-clear-all {
+            align-self: flex-start; border: none; background: transparent; color: #b66;
+            font-size: 11px; cursor: pointer; padding: 2px 0; text-decoration: underline;
+        }
+        .nf-bl-clear-all:hover { color: #f88; }
+        @media (pointer: coarse) {
+            .nf-bl-type, .nf-bl-term, .nf-bl-add-btn { height: var(--nf-touch); font-size: 14px; }
+            .nf-bl-rule { min-height: var(--nf-touch); }
+            .nf-bl-rule-label { padding: 8px 10px; font-size: 12px; }
+            .nf-bl-rule-remove { width: var(--nf-touch); font-size: 13px; }
+            .nf-bl-clear-all { min-height: var(--nf-touch); padding: 8px 0; }
+        }
 
         /* --- SAVED SEARCH GROUPS --- */
         .ss-group-header {
@@ -1511,6 +1793,36 @@
             .nf-gf-pages { font-size: 16px; height: 34px; width: 72px; }
         }
 
+        /* --- CONTINUE READING SHELF --- */
+        .nf-continue-shelf { max-width: 1180px; margin: 10px auto 6px; padding: 0 12px; }
+        .nf-cs-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+        .nf-cs-title { font-size: 12px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; color: #bbb; display: inline-flex; align-items: center; gap: 6px; }
+        .nf-cs-title i { color: #ed2553; }
+        .nf-cs-hide { background: transparent; border: none; color: #888; font-size: 11px; cursor: pointer; padding: 4px 8px; border-radius: 4px; }
+        .nf-cs-hide:hover { color: #fff; background: rgba(255,255,255,.06); }
+        .nf-cs-track { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px; scrollbar-width: none; overscroll-behavior-x: contain; scroll-snap-type: x proximity; -webkit-overflow-scrolling: touch; }
+        .nf-cs-track::-webkit-scrollbar { display: none; }
+        .nf-cs-item {
+            flex: 0 0 176px; display: flex; flex-direction: column; background: #1e1e1e;
+            border: 1px solid #2e2e2e; border-radius: 6px; overflow: hidden;
+            text-decoration: none !important; color: #eaeaea !important; scroll-snap-align: start;
+            transition: border-color .12s, background .12s;
+        }
+        .nf-cs-item:hover { border-color: #4a4a4a; background: #252525; }
+        .nf-cs-cover { display: block; aspect-ratio: 100/60; background: #262626; overflow: hidden; }
+        .nf-cs-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+        .nf-cs-cover-fallback { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; color: #555; font-size: 20px; }
+        .nf-cs-info { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px 7px; min-width: 0; }
+        .nf-cs-name { font-size: 11px; font-weight: 700; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+        .nf-cs-progress { font-size: 10px; color: #9a9a9a; font-variant-numeric: tabular-nums; }
+        .nf-cs-bar { display: block; height: 3px; background: #2c2c2c; }
+        .nf-cs-bar > span { display: block; height: 100%; background: #ed2553; }
+        @media (max-width: 600px) {
+            .nf-continue-shelf { padding: 0 8px; margin: 8px auto 4px; }
+            .nf-cs-item { flex-basis: 150px; }
+            .nf-cs-hide { min-height: var(--nf-touch); }
+        }
+
         /* --- QUEUE QUICK ACTIONS, FILTER, PIN & HISTORY --- */
         .nf-q-search-row { display: flex; gap: 6px; padding: 6px 8px; background: #262626; border-bottom: 1px solid #181818; align-items: center; }
         .nf-q-search-input {
@@ -1521,6 +1833,27 @@
         .nf-q-extra-actions { display: flex; gap: 6px; padding: 6px 8px; background: #2b2b2b; border-bottom: 1px solid #1f1f1f; justify-content: space-between; flex-wrap: wrap; }
         .nf-q-mini-btn { cursor: pointer; font-size: 11px; color: #ddd !important; background: #3f3f3f; padding: 4px 8px; border-radius: 4px; border: none; display: inline-flex; align-items: center; gap: 4px; }
         .nf-q-mini-btn:hover { background: #525252; color: #fff !important; }
+        .nf-q-status-row { display: flex; gap: 5px; padding: 7px 8px; overflow-x: auto; scrollbar-width: none; background: #222; border-bottom: 1px solid #181818; align-items: center; }
+        .nf-q-status-row::-webkit-scrollbar { display: none; }
+        .nf-q-status-chip { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; }
+        .nf-q-status-count {
+            display: inline-flex; align-items: center; justify-content: center;
+            min-width: 15px; height: 15px; padding: 0 3px; border-radius: 999px;
+            background: rgba(255,255,255,.14); color: inherit; font-size: 9px; font-weight: 800;
+            font-variant-numeric: tabular-nums;
+        }
+        .nf-q-status-chip.is-active .nf-q-status-count { background: rgba(0,0,0,.25); }
+        .nf-q-pin-btn {
+            position: absolute; top: 3px; right: 3px; z-index: 6;
+            background: rgba(24, 24, 24, 0.82); color: #fff; border: none; border-radius: 3px;
+            width: 22px; height: 22px; display: flex; align-items: center; justify-content: center;
+            font-size: 10px; cursor: pointer; opacity: 0; transition: opacity 0.14s, background 0.14s;
+        }
+        .queue-item:hover .nf-q-pin-btn, .queue-item:focus-within .nf-q-pin-btn { opacity: 1; }
+        @media (hover: none), (pointer: coarse) { .nf-q-pin-btn { opacity: 0.88; width: 26px; height: 26px; } }
+        .nf-q-pin-btn:hover { background: #b8860b; }
+        .nf-q-pin-btn.is-pinned { opacity: 1; background: rgba(184, 134, 11, 0.92); color: #fff; }
+        .queue-item.is-pinned .queue-id { color: #f0c75e; }
         .nf-q-top-btn {
             position: absolute; top: 3px; left: 3px; z-index: 6;
             background: rgba(24, 24, 24, 0.82); color: #fff; border: none; border-radius: 3px;
@@ -1531,12 +1864,31 @@
         @media (hover: none), (pointer: coarse) { .nf-q-top-btn { opacity: 0.88; width: 26px; height: 26px; } }
         .nf-q-top-btn:hover { background: #5b26ed; }
         .nf-q-card-top-btn {
-            position: absolute; bottom: 6px; right: 6px; z-index: 25;
+            position: absolute; top: 6px; left: 6px; z-index: 25;
             background: rgba(91, 38, 237, 0.9); color: #fff; border: none; border-radius: 4px;
             padding: 4px 7px; font-size: 11px; font-weight: 700; cursor: pointer;
             box-shadow: 0 2px 6px rgba(0,0,0,0.5);
         }
         .nf-q-card-top-btn:hover { background: #7f55f1; }
+        .nf-q-page-status-row {
+            background: transparent; border-bottom: none; overflow: visible;
+            justify-content: center; flex-wrap: wrap;
+            max-width: 820px; margin: 0 auto; padding: 2px 10px 8px;
+        }
+        .nf-q-card-controls {
+            position: absolute; top: 6px; right: 6px; z-index: 26;
+            display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
+            justify-content: flex-end; max-width: calc(100% - 12px);
+        }
+        .nf-q-card-pin-btn, .nf-q-card-move-btn {
+            background: rgba(24, 24, 24, 0.88); color: #fff; border: none;
+            border-radius: 4px; min-width: 26px; height: 26px; padding: 0 6px;
+            display: inline-flex; align-items: center; justify-content: center;
+            font-size: 11px; cursor: pointer; box-shadow: 0 2px 6px rgba(0,0,0,0.5);
+        }
+        .nf-q-card-pin-btn:hover, .nf-q-card-move-btn:hover { background: #5b26ed; }
+        .nf-q-card-pin-btn.is-pinned { background: #b8860b; }
+        .gallery.nf-q-is-pinned .caption { color: #f0c75e; }
 
         /* --- READER LAST-PAGE AUTO-ADVANCE PROMPT --- */
         .nf-reader-end-prompt {
@@ -1818,7 +2170,7 @@
             .nh-context-menu.is-sheet .nh-cm-submenu .nh-cm-item { min-height: var(--nf-touch); }
             .nh-ss-quickrail button { min-height: var(--nf-touch); }
 
-            .nf-q-top-btn {
+            .nf-q-top-btn, .nf-q-pin-btn {
                 width: var(--nf-touch); height: var(--nf-touch);
                 border-radius: 8px; font-size: 13px; opacity: 0.92;
             }
@@ -1827,6 +2179,10 @@
                 min-width: var(--nf-touch); min-height: var(--nf-touch);
                 padding: 0 10px; font-size: 12px;
             }
+            .nf-q-card-pin-btn, .nf-q-card-move-btn {
+                min-width: var(--nf-touch); height: var(--nf-touch); font-size: 13px;
+            }
+            .nf-q-card-controls { top: 6px; right: 6px; }
             .nf-range-reset {
                 width: var(--nf-touch); height: var(--nf-touch); min-width: var(--nf-touch);
             }
@@ -1984,11 +2340,12 @@
         } else {
             const item = { id, title, coverUrl, galleryUrl, addedAt: Date.now() };
             if (currentSortMode === 'newest') {
-                readingQueue.unshift(item);
+                const firstUnpinned = readingQueue.findIndex(i => !isQueueItemPinned(i));
+                readingQueue.splice(firstUnpinned === -1 ? readingQueue.length : firstUnpinned, 0, item);
             } else {
                 readingQueue.push(item);
                 if (QUEUE_PAGE_SORTS.has(currentSortMode)) {
-                    sortReadingQueueByPages(currentSortMode);
+                    reorderQueueWithPins(currentSortMode);
                     schedulePageCountMetaFetch(sid, true);
                 }
             }
@@ -2054,13 +2411,146 @@
     }
 
     let queuePageFilterQuery = '';
+    let queuePageFilterStatus = 'all';
+    let queuePageReorderMode = false;
+
+    const QUEUE_STATUS_META = [
+        ['all', 'All'],
+        ['progress', 'Reading'],
+        ['unread', 'Unread'],
+        ['completed', 'Finished'],
+        ['known', 'Pages']
+    ];
+
+    function isQueueItemPinned(item) {
+        return !!(item && item.pinned);
+    }
+
+    function getQueueItemStatus(item) {
+        const prog = getReadProgress(item?.id);
+        const total = (prog && prog.total) || getCachedPageCount(item?.id) || 0;
+        if (prog && total > 0 && prog.page >= total) return 'completed';
+        if (prog && prog.page > 1) return 'progress';
+        return 'unread';
+    }
+
+    function matchesQueueStatus(item, status) {
+        if (!status || status === 'all') return true;
+        if (status === 'known') return getCachedPageCount(item?.id) > 0;
+        return getQueueItemStatus(item) === status;
+    }
+
+    function queueStatusCounts(list = readingQueue) {
+        const counts = { all: 0, progress: 0, unread: 0, completed: 0, known: 0 };
+        list.forEach(item => {
+            counts.all++;
+            const status = getQueueItemStatus(item);
+            if (status in counts) counts[status]++;
+            if (getCachedPageCount(item.id) > 0) counts.known++;
+        });
+        return counts;
+    }
+
+    function queueStatusChipsKey(activeStatus, counts) {
+        const c = counts || queueStatusCounts();
+        return `${activeStatus}|${c.all}|${c.progress}|${c.unread}|${c.completed}|${c.known}`;
+    }
+
+    function queueStatusChipsHtml(activeStatus, counts) {
+        const c = counts || queueStatusCounts();
+        return QUEUE_STATUS_META.map(([key, label]) => {
+            const count = c[key] || 0;
+            return `<button type="button" class="nf-gf-chip nf-q-status-chip${activeStatus === key ? ' is-active' : ''}" data-queue-status="${key}" aria-pressed="${activeStatus === key ? 'true' : 'false'}">${label}<span class="nf-q-status-count">${count}</span></button>`;
+        }).join('');
+    }
+
+    function reorderQueueWithPins(mode = currentSortMode) {
+        const pinned = readingQueue.filter(isQueueItemPinned);
+        const rest = readingQueue.filter(item => !isQueueItemPinned(item));
+
+        if (mode === 'newest') {
+            rest.sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+        } else if (mode === 'oldest') {
+            rest.sort((a, b) => (a.addedAt || 0) - (b.addedAt || 0));
+        } else if (mode === 'shuffle') {
+            shuffleInPlace(rest);
+        } else if (mode === 'shortest' || mode === 'longest') {
+            sortReadingQueueByPages(mode, rest);
+        }
+
+        readingQueue = pinned.concat(rest);
+    }
+
+    function setQueueSortMode(mode) {
+        if (!QUEUE_SORT_MODES.has(mode)) return;
+        currentSortMode = mode;
+        try { localStorage.setItem('nhentai_queue_sort', mode); } catch (e) {}
+    }
+
+    function toggleQueuePin(id) {
+        const sid = String(id);
+        const idx = readingQueue.findIndex(i => String(i.id) === sid);
+        if (idx < 0) return false;
+        const [item] = readingQueue.splice(idx, 1);
+        const wasPinned = isQueueItemPinned(item);
+        item.pinned = !wasPinned;
+
+        if (item.pinned) {
+            const firstUnpinned = readingQueue.findIndex(i => !isQueueItemPinned(i));
+            readingQueue.splice(firstUnpinned === -1 ? readingQueue.length : firstUnpinned, 0, item);
+        } else {
+            let lastPinned = -1;
+            readingQueue.forEach((entry, i) => { if (isQueueItemPinned(entry)) lastPinned = i; });
+            readingQueue.splice(lastPinned + 1, 0, item);
+            reorderQueueWithPins(currentSortMode);
+        }
+
+        saveQueue(sid);
+        if (isQueueView()) renderQueuePage();
+        showToast(item.pinned ? `Pinned #${sid} to the top of your queue` : `Unpinned #${sid}`);
+        return true;
+    }
+
+    function moveQueueItemBy(id, delta) {
+        const sid = String(id);
+        const scope = (isQueueView() && (queuePageFilterQuery || queuePageFilterStatus !== 'all'))
+            ? filterQueueList(readingQueue, queuePageFilterQuery, queuePageFilterStatus)
+            : readingQueue;
+        const scopeFrom = scope.findIndex(i => String(i.id) === sid);
+        if (scopeFrom < 0) return false;
+        const item = scope[scopeFrom];
+        const pinned = isQueueItemPinned(item);
+        const groupIndexes = [];
+        scope.forEach((entry, idx) => {
+            if (isQueueItemPinned(entry) === pinned) groupIndexes.push(idx);
+        });
+        const groupPos = groupIndexes.indexOf(scopeFrom);
+        const targetPos = groupPos + (delta < 0 ? -1 : 1);
+        if (targetPos < 0 || targetPos >= groupIndexes.length) return false;
+        const targetItem = scope[groupIndexes[targetPos]];
+        const from = readingQueue.indexOf(item);
+        const to = readingQueue.indexOf(targetItem);
+        if (from < 0 || to < 0) return false;
+        readingQueue.splice(from, 1);
+        readingQueue.splice(to, 0, item);
+        setQueueSortMode('manual');
+        saveQueue(sid);
+        if (isQueueView()) renderQueuePage();
+        return true;
+    }
 
     function moveQueueItemToTop(id) {
         const sid = String(id);
         const idx = readingQueue.findIndex(i => String(i.id) === sid);
-        if (idx <= 0) return false;
+        if (idx < 0) return false;
         const [item] = readingQueue.splice(idx, 1);
-        readingQueue.unshift(item);
+        if (isQueueItemPinned(item)) {
+            readingQueue.unshift(item);
+        } else {
+            const firstUnpinned = readingQueue.findIndex(i => !isQueueItemPinned(i));
+            readingQueue.splice(firstUnpinned === -1 ? readingQueue.length : firstUnpinned, 0, item);
+        }
+        setQueueSortMode('manual');
         dockCurrentPage = 1;
         saveQueue(sid);
         if (isQueueView()) renderQueuePage();
@@ -2088,13 +2578,14 @@
         return removed;
     }
 
-    function filterQueueList(list, query) {
+    function filterQueueList(list, query, status = 'all') {
         const q = String(query || '').trim().toLowerCase();
-        if (!q) return list;
-        return list.filter(item =>
-            String(item.id).includes(q) ||
-            String(item.title || '').toLowerCase().includes(q)
-        );
+        return list.filter(item => {
+            if (!matchesQueueStatus(item, status)) return false;
+            if (!q) return true;
+            return String(item.id).includes(q) ||
+                String(item.title || '').toLowerCase().includes(q);
+        });
     }
 
     function openHistoryModal() {
@@ -2189,11 +2680,22 @@
         count.textContent = totalAll;
         count.style.display = totalAll > 0 ? 'flex' : 'none';
 
-        const filteredQueue = filterQueueList(readingQueue, dockFilterQuery);
+        const statusRow = list.closest('.queue-panel')?.querySelector('.nf-q-status-row') || null;
+        if (statusRow) {
+            statusRow.style.display = totalAll > 0 ? 'flex' : 'none';
+            const counts = queueStatusCounts(readingQueue);
+            const chipKey = queueStatusChipsKey(dockFilterStatus, counts);
+            if (statusRow.dataset.chipKey !== chipKey) {
+                statusRow.dataset.chipKey = chipKey;
+                statusRow.innerHTML = queueStatusChipsHtml(dockFilterStatus, counts);
+            }
+        }
+
+        const filteredQueue = filterQueueList(readingQueue, dockFilterQuery, dockFilterStatus);
         const totalItems = filteredQueue.length;
 
         if (totalItems === 0) {
-            const emptyKey = totalAll === 0 ? 'empty' : `nomatch:${dockFilterQuery}`;
+            const emptyKey = totalAll === 0 ? 'empty' : `nomatch:${dockFilterQuery}:${dockFilterStatus}`;
             if (list.dataset.pageKey !== emptyKey) {
                 list.dataset.pageKey = emptyKey;
                 list.innerHTML = totalAll === 0
@@ -2212,7 +2714,7 @@
 
         const startIdx = (dockCurrentPage - 1) * DOCK_ITEMS_PER_PAGE;
         const currentItems = filteredQueue.slice(startIdx, startIdx + DOCK_ITEMS_PER_PAGE);
-        const pageKey = `${dockCurrentPage}:${dockFilterQuery}:${currentItems.map(i => `${i.id}@${getReadProgress(i.id)?.page || 1}`).join(',')}:${settings.openInNewTab ? 1 : 0}`;
+        const pageKey = `${dockCurrentPage}:${dockFilterQuery}:${dockFilterStatus}:${currentItems.map(i => `${i.id}@${getReadProgress(i.id)?.page || 1}@${isQueueItemPinned(i) ? 1 : 0}`).join(',')}:${settings.openInNewTab ? 1 : 0}`;
 
         if (list.dataset.pageKey === pageKey) {
             list.querySelectorAll('.queue-item').forEach(el => {
@@ -2225,18 +2727,21 @@
                 const prog = settings.enableReadProgress ? getReadProgress(item.id) : null;
                 const resumeBadge = (prog && prog.page > 1) ? `<span class="nf-q-resume">p.${prog.page}</span>` : '';
                 const targetHref = (prog && prog.page > 1) ? `/g/${escHtml(item.id)}/${prog.page}/` : escHtml(safeUrl(item.galleryUrl));
-                const showTopBtn = !(dockCurrentPage === 1 && idx === 0 && !dockFilterQuery);
+                const pinned = isQueueItemPinned(item);
+                const showTopBtn = !(dockCurrentPage === 1 && idx === 0 && !dockFilterQuery && dockFilterStatus === 'all') && !pinned;
                 const topBtnHtml = showTopBtn
                     ? `<button type="button" class="nf-q-top-btn" data-id="${escHtml(item.id)}" title="Move to top of queue"><i class="fa fa-arrow-up"></i></button>`
                     : '';
+                const pinBtnHtml = `<button type="button" class="nf-q-pin-btn${pinned ? ' is-pinned' : ''}" data-pin-id="${escHtml(item.id)}" title="${pinned ? 'Unpin from top' : 'Pin to top'}" aria-pressed="${pinned ? 'true' : 'false'}"><i class="fa fa-thumb-tack"></i></button>`;
                 return `
-                <li class="queue-item${pendingQueueDeletes.has(String(item.id)) ? ' to-delete' : ''}" data-id="${escHtml(item.id)}">
+                <li class="queue-item${pinned ? ' is-pinned' : ''}${pendingQueueDeletes.has(String(item.id)) ? ' to-delete' : ''}" data-id="${escHtml(item.id)}">
                   <div class="queue-image-wrapper">
                     <div class="queue-remove" data-id="${escHtml(item.id)}">
                         <i class="fa fa-times"></i>
                         <i class="fa fa-undo" style="color: #facc15;"></i>
                     </div>
                     ${topBtnHtml}
+                    ${pinBtnHtml}
                     ${resumeBadge}
                     <a href="${targetHref}" class="cover-link"${newTabAttrs}>
                         <img src="${escHtml(safeUrl(item.coverUrl))}" loading="lazy">
@@ -2298,6 +2803,7 @@
                     <input type="text" class="nf-q-search-input" placeholder="Filter queue by ID or title..." autocomplete="off">
                     <button type="button" class="nf-q-mini-btn queue-prune-completed" title="Remove galleries already read to final page"><i class="fa fa-check-double"></i> Prune Read</button>
                 </div>
+                <div class="nf-q-status-row" role="group" aria-label="Filter queue by status"></div>
                 <ul class="queue-list"></ul>
                 <div class="queue-dock-pagination" style="display: none;"></div>
             </div>
@@ -2385,6 +2891,19 @@
             });
         }
 
+        const dockStatusRow = dock.querySelector('.nf-q-status-row');
+        if (dockStatusRow) {
+            dockStatusRow.addEventListener('click', (e) => {
+                const chip = e.target.closest('[data-queue-status]');
+                if (!chip) return;
+                const next = chip.dataset.queueStatus;
+                if (!next || next === dockFilterStatus) return;
+                dockFilterStatus = next;
+                dockCurrentPage = 1;
+                updateQueueWidget();
+            });
+        }
+
         const pruneBtn = dock.querySelector('.queue-prune-completed');
         if (pruneBtn) {
             pruneBtn.onclick = () => removeCompletedFromQueue();
@@ -2396,6 +2915,13 @@
         }
 
         list.addEventListener('click', (e) => {
+            const pinBtn = e.target.closest('.nf-q-pin-btn');
+            if (pinBtn && !isEditingQueue) {
+                e.preventDefault();
+                e.stopPropagation();
+                toggleQueuePin(pinBtn.dataset.pinId);
+                return;
+            }
             const topBtn = e.target.closest('.nf-q-top-btn');
             if (topBtn && !isEditingQueue) {
                 e.preventDefault();
@@ -2671,9 +3197,9 @@
         return id ? getCachedPageCount(id) : 0;
     }
 
-    function sortReadingQueueByPages(mode) {
+    function sortReadingQueueByPages(mode, list = readingQueue) {
         const direction = mode === 'shortest' ? 1 : -1;
-        readingQueue.sort((a, b) => {
+        list.sort((a, b) => {
             const pa = queueItemPageCount(a);
             const pb = queueItemPageCount(b);
             if (pa > 0 && pb > 0 && pa !== pb) return (pa - pb) * direction;
@@ -2688,7 +3214,7 @@
         clearTimeout(queueSortRefreshTimer);
         queueSortRefreshTimer = setTimeout(() => {
             if (!QUEUE_PAGE_SORTS.has(currentSortMode)) return;
-            sortReadingQueueByPages(currentSortMode);
+            reorderQueueWithPins(currentSortMode);
             saveQueue();
             updateQueueWidget();
             if (isQueueView()) renderQueuePage();
@@ -2697,17 +3223,10 @@
 
     function applyQueueSort(mode) {
         if (!QUEUE_SORT_MODES.has(mode)) return;
-        currentSortMode = mode;
-        try { localStorage.setItem('nhentai_queue_sort', mode); } catch (e) {}
+        setQueueSortMode(mode);
+        reorderQueueWithPins(mode);
 
-        if (mode === 'shuffle') {
-            shuffleInPlace(readingQueue);
-        } else if (mode === 'newest') {
-            readingQueue.sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
-        } else if (mode === 'oldest') {
-            readingQueue.sort((a, b) => (a.addedAt || 0) - (b.addedAt || 0));
-        } else {
-            sortReadingQueueByPages(mode);
+        if (QUEUE_PAGE_SORTS.has(mode)) {
             pageCountMetaFetched = 0;
             let requested = 0;
             for (const item of readingQueue) {
@@ -2738,9 +3257,13 @@
         content.dataset.pagSig = pagSig();
 
         const ITEMS_PER_PAGE = 25;
-        const currentPage = parseInt(params.get('page')) || 1;
-        const filteredItems = filterQueueList(readingQueue, queuePageFilterQuery);
+        let currentPage = parseInt(params.get('page')) || 1;
+        const filteredItems = filterQueueList(readingQueue, queuePageFilterQuery, queuePageFilterStatus);
         const totalItems = filteredItems.length;
+        const hasActiveFilter = !!queuePageFilterQuery || queuePageFilterStatus !== 'all';
+        const totalPages = Math.max(1, Math.ceil(totalItems / ITEMS_PER_PAGE));
+        if (currentPage < 1) currentPage = 1;
+        if (currentPage > totalPages) currentPage = totalPages;
 
         const startIndex = (currentPage - 1) * ITEMS_PER_PAGE;
         const currentItems = filteredItems.slice(startIndex, startIndex + ITEMS_PER_PAGE);
@@ -2749,7 +3272,7 @@
         header.innerHTML = `
             <h1>
                 <span><i class="fa fa-clock color-icon"></i> Reading queue</span>
-                <span class="count">(${totalItems}${queuePageFilterQuery ? ` / ${readingQueue.length}` : ''})</span>
+                <span class="count">(${totalItems}${hasActiveFilter ? ` / ${readingQueue.length}` : ''})</span>
             </h1>
         `;
         content.appendChild(header);
@@ -2766,6 +3289,7 @@
         const buttons = [
             { id: 'newest', label: 'newest' },
             { id: 'oldest', label: 'oldest' },
+            { id: 'manual', label: 'manual' },
             { id: 'shortest', label: 'fewest pg' },
             { id: 'longest', label: 'most pg' },
             { id: 'shuffle', label: 'shuffle' }
@@ -2830,6 +3354,22 @@
                 discoverBtn.classList.remove('is-processing');
             }
         };
+
+        if (totalItems > 1) {
+            const reorderBtn = document.createElement('button');
+            reorderBtn.className = `btn-q-tool${queuePageReorderMode ? ' active' : ''}`;
+            reorderBtn.style.marginRight = '8px';
+            reorderBtn.setAttribute('data-text', 'Reorder');
+            reorderBtn.textContent = 'Reorder';
+            reorderBtn.title = 'Show move up / down controls for manual ordering';
+            reorderBtn.setAttribute('aria-pressed', queuePageReorderMode ? 'true' : 'false');
+            reorderBtn.onclick = () => {
+                queuePageReorderMode = !queuePageReorderMode;
+                if (queuePageReorderMode) setQueueSortMode('manual');
+                renderQueuePage();
+            };
+            rightGroup.appendChild(reorderBtn);
+        }
 
         rightGroup.appendChild(discoverBtn);
         const discoverInfo = document.createElement('details');
@@ -2901,6 +3441,7 @@
                 if (confirm(`Clear all ${readingQueue.length} items from your reading queue?`)) {
                     readingQueue = [];
                     queuePageFilterQuery = '';
+                    queuePageFilterStatus = 'all';
                     saveQueue();
                     renderQueuePage();
                 }
@@ -2920,7 +3461,24 @@
         toolbar.append(leftGroup, rightGroup);
         content.appendChild(toolbar);
 
-        if (readingQueue.length > 0 || queuePageFilterQuery) {
+        if (readingQueue.length > 0) {
+            const statusRow = document.createElement('div');
+            statusRow.className = 'nf-q-status-row nf-q-page-status-row';
+            statusRow.setAttribute('role', 'group');
+            statusRow.setAttribute('aria-label', 'Filter queue by status');
+            statusRow.innerHTML = queueStatusChipsHtml(queuePageFilterStatus, queueStatusCounts(readingQueue));
+            statusRow.addEventListener('click', (e) => {
+                const chip = e.target.closest('[data-queue-status]');
+                if (!chip) return;
+                const next = chip.dataset.queueStatus;
+                if (!next || next === queuePageFilterStatus) return;
+                queuePageFilterStatus = next;
+                renderQueuePage();
+            });
+            content.appendChild(statusRow);
+        }
+
+        if (readingQueue.length > 0 || hasActiveFilter) {
             const filterRow = document.createElement('div');
             filterRow.style.cssText = 'max-width:420px;margin:8px auto 12px;padding:0 10px;';
             filterRow.innerHTML = `<input type="text" class="nf-grid-filter-input" id="nf-qp-filter" placeholder="Filter queue by ID or title..." value="${escHtml(queuePageFilterQuery)}">`;
@@ -2943,7 +3501,7 @@
         if (totalItems === 0) {
             grid.innerHTML = readingQueue.length === 0
                 ? '<div style="margin: 16.383px 0; font-size: 17px; font-weight: 700;">Your queue is empty.</div>'
-                : '<div style="margin: 16.383px 0; font-size: 17px; font-weight: 700;">No queued items match your filter.</div>';
+                : '<div style="margin: 16.383px 0; font-size: 17px; font-weight: 700;">No queued items match this filter.</div>';
         } else {
             grid.addEventListener('load', (e) => {
                 const img = e.target;
@@ -2955,9 +3513,15 @@
             const fragment = document.createDocumentFragment();
             currentItems.forEach((item, idx) => {
                 const galleryDiv = document.createElement('div');
-                galleryDiv.className = 'gallery';
+                const pinned = isQueueItemPinned(item);
+                galleryDiv.className = `gallery${pinned ? ' nf-q-is-pinned' : ''}`;
                 galleryDiv.setAttribute('data-gid', item.id);
-                const isFirstOverall = currentPage === 1 && idx === 0 && !queuePageFilterQuery;
+                const isFirstOverall = currentPage === 1 && idx === 0 && !hasActiveFilter && !pinned;
+                const moveControls = queuePageReorderMode
+                    ? `<button type="button" class="nf-q-card-move-btn" data-move-gid="${escHtml(item.id)}" data-move-dir="-1" title="Move up"><i class="fa fa-arrow-up"></i></button>
+                       <button type="button" class="nf-q-card-move-btn" data-move-gid="${escHtml(item.id)}" data-move-dir="1" title="Move down"><i class="fa fa-arrow-down"></i></button>`
+                    : '';
+                const pinBtn = `<button type="button" class="nf-q-card-pin-btn${pinned ? ' is-pinned' : ''}" data-pin-gid="${escHtml(item.id)}" title="${pinned ? 'Unpin from top' : 'Pin to top'}" aria-pressed="${pinned ? 'true' : 'false'}"><i class="fa fa-thumb-tack"></i></button>`;
 
                 galleryDiv.innerHTML = `
                     <a href="${escHtml(safeUrl(item.galleryUrl))}" class="cover"${settings.openInNewTab ? ' target="_blank" rel="noopener noreferrer" data-nf-new-tab="1"' : ''} style="padding:0 0 145.6% 0; position: relative; display: block;">
@@ -2968,7 +3532,8 @@
                              style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover;" />
                         <div class="caption">${escHtml(item.title)}</div>
                     </a>
-                    ${!isFirstOverall ? `<button type="button" class="nf-q-card-top-btn" data-top-gid="${escHtml(item.id)}" title="Move to top of queue"><i class="fa fa-arrow-up"></i> Top</button>` : ''}
+                    <div class="nf-q-card-controls">${pinBtn}${moveControls}</div>
+                    ${!queuePageReorderMode && !isFirstOverall ? `<button type="button" class="nf-q-card-top-btn" data-top-gid="${escHtml(item.id)}" title="Move to top of queue"><i class="fa fa-arrow-up"></i> Top</button>` : ''}
                 `;
 
                 fragment.appendChild(galleryDiv);
@@ -3699,15 +4264,20 @@
         const getGenreStyle = (name) => (LGBT_TAGS.has(name) ? 'style-lgbt' : '');
         const newTabAttrs = settings.openInNewTab ? ' target="_blank" rel="noopener noreferrer"' : '';
 
+        const blockBtn = (type, name) => `<button type="button" class="nf-tag-block-mini" data-blk-type="${escHtml(type)}" data-blk-term="${name}" title="Block ${name}" aria-label="Block ${name}"><i class="fa fa-ban"></i></button>`;
+        const tagChip = (linkHtml, type, name) => settings.enableBlacklist
+            ? `<span class="nf-tag-chip">${linkHtml}${blockBtn(type, name)}</span>`
+            : linkHtml;
+
         tags.forEach(t => {
             const count = t.count || 0;
             const className = t.type === 'tag' ? `${getTier(count)} ${getGenreStyle(t.name)}` : '';
             const name = escHtml(t.name);
             const typeAttr = escHtml(t.type || 'tag');
             const href = escHtml(getTagPageUrl(t));
-            const html = `<a class="tag-pill ${className}" href="${href}"${newTabAttrs} data-tag-type="${typeAttr}" data-tag-name="${name}" title="${name} (${fmt(count)})">${name}</a>`;
-            if (groups[t.type]) groups[t.type].push(html);
-            else if (t.type === 'group') groups.artist.push(`<a class="tag-pill" href="${href}"${newTabAttrs} data-tag-type="group" data-tag-name="${name}" title="[${name}] (${fmt(count)})">[${name}]</a>`);
+            const link = `<a class="tag-pill ${className}" href="${href}"${newTabAttrs} data-tag-type="${typeAttr}" data-tag-name="${name}" title="${name} (${fmt(count)})">${name}</a>`;
+            if (groups[t.type]) groups[t.type].push(tagChip(link, t.type || 'tag', name));
+            else if (t.type === 'group') groups.artist.push(tagChip(`<a class="tag-pill" href="${href}"${newTabAttrs} data-tag-type="group" data-tag-name="${name}" title="[${name}] (${fmt(count)})">[${name}]</a>`, 'group', name));
         });
 
         let html = '';
@@ -5778,6 +6348,38 @@
         return 0;
     }
 
+    function decorateGalleryTagBlockButtons() {
+        if (!settings.enableBlacklist) return;
+        const root = getGalleryTagsRoot();
+        if (!root) return;
+
+        root.querySelectorAll('.nf-tag-block-mini').forEach(btn => {
+            const prev = btn.previousElementSibling;
+            if (!prev || !prev.matches(SEL.tagLink)) btn.remove();
+        });
+
+        root.querySelectorAll(SEL.tagLink).forEach(link => {
+            if (link.dataset.nfBlkDecorated === '1' || link.closest('.nf-tag-chip')) return;
+            const term = extractTagSearchTerm(link);
+            if (!term) return;
+            const match = term.match(/^(\w+):"([\s\S]*)"$/);
+            const type = match ? match[1] : 'any';
+            const name = match ? match[2] : term.replace(/^["']|["']$/g, '');
+            if (!name) return;
+
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'nf-tag-block-mini nf-tag-block-standalone';
+            btn.dataset.blkType = type;
+            btn.dataset.blkTerm = name;
+            btn.title = `Block ${type === 'any' ? '' : `${type}: `}${name}`;
+            btn.setAttribute('aria-label', btn.title);
+            btn.innerHTML = '<i class="fa fa-ban"></i>';
+            link.dataset.nfBlkDecorated = '1';
+            if (link.parentNode) link.parentNode.insertBefore(btn, link.nextSibling);
+        });
+    }
+
     function initGalleryPageFeatures() {
         const path = window.location.pathname;
         const isOverviewPage = /^\/g\/\d+\/?$/.test(path);
@@ -5801,6 +6403,7 @@
             setReadProgress(galleryId, existingProg.page, domPageCount);
         }
         recordReadHistory(galleryId, existingProg?.page || 1, knownTotal, pageTitle, bigCoverUrl);
+        decorateGalleryTagBlockButtons();
 
         const btnContainer = getGalleryButtonsContainer();
         if (!btnContainer) return;
@@ -6942,16 +7545,64 @@
             const m = metaCache.get(id) || metaStoreGet(id);
             if (Number(m?.total) > 0) knownTotals++;
         });
+
+        const dayKey = (ts) => {
+            const d = new Date(Number(ts));
+            if (Number.isNaN(d.getTime())) return '';
+            return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        };
+        const activityByDay = new Map();
+        const noteActivity = (id, ts) => {
+            if (id == null || !Number(ts)) return;
+            const key = dayKey(ts);
+            if (!key) return;
+            if (!activityByDay.has(key)) activityByDay.set(key, new Set());
+            activityByDay.get(key).add(String(id));
+        };
+
+        let inProgress = 0;
+        let completed = 0;
+        let pagesReached = 0;
+        Object.entries(readProgressMap).forEach(([id, prog]) => {
+            if (!prog || typeof prog.page !== 'number' || prog.page < 1) return;
+            noteActivity(id, prog.ts);
+            const total = Number(prog.total) || getCachedPageCount(id) || 0;
+            if (total > 0 && prog.page >= total) completed++;
+            else if (prog.page > 1) inProgress++;
+            pagesReached += total > 0 ? Math.min(prog.page, total) : prog.page;
+        });
+        readHistoryList.forEach(entry => noteActivity(entry?.id, entry?.ts));
+
+        let streak = 0;
+        const day = new Date();
+        day.setHours(0, 0, 0, 0);
+        if (!activityByDay.has(dayKey(day.getTime()))) day.setDate(day.getDate() - 1);
+        while (activityByDay.has(dayKey(day.getTime()))) {
+            streak++;
+            day.setDate(day.getDate() - 1);
+        }
+
+        const mostActive = [...activityByDay.entries()]
+            .sort((a, b) => b[1].size - a[1].size || b[0].localeCompare(a[0]))[0];
+        const mostActiveLabel = mostActive
+            ? `${new Date(`${mostActive[0]}T00:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} · ${mostActive[1].size}`
+            : '—';
+
         const rows = [
             ['Favorites', favCache.size],
             ['Queued galleries', readingQueue.length],
             ['Saved searches', savedCount],
-            ['Reading progress entries', Object.keys(readProgressMap).length],
+            ['Galleries in progress', inProgress],
+            ['Completed galleries', completed],
+            ['Pages reached (local)', pagesReached],
+            ['Reading streak', `${streak} ${streak === 1 ? 'day' : 'days'}`],
+            ['Most active day', mostActiveLabel],
+            ['Active days', activityByDay.size],
             ['Recently viewed', readHistoryList.length],
             ['Cached metadata', metaIds.size],
             ['Known page counts', knownTotals],
             ['Persistent page counts', Object.keys(pageCountCache).length],
-            ['Blacklist rules', getBlacklistRules().length]
+            ['Blacklist rules', getRawBlacklistEntries().length]
         ];
 
         overlay.innerHTML = `
@@ -7070,7 +7721,9 @@
                         isObject(item) &&
                         ['string', 'number'].includes(typeof item.id) &&
                         /^[1-9]\d*$/.test(String(item.id)) &&
-                        ['title', 'coverUrl', 'galleryUrl'].every(key => typeof item[key] === 'string')
+                        ['title', 'coverUrl', 'galleryUrl'].every(key => typeof item[key] === 'string') &&
+                        (item.pinned === undefined || typeof item.pinned === 'boolean') &&
+                        (item.addedAt === undefined || Number.isFinite(item.addedAt))
                     )
                 ) {
                     throw new Error('Invalid reading queue.');
@@ -7441,6 +8094,7 @@
             { toggle: 'autoRemoveCompletedQueue', depends: 'enableQueue', name: 'Auto-remove completed from queue', desc: 'Automatically remove a gallery from your queue when you reach its final page.' },
             ['enableReadProgress', 'Continue reading memory', 'Remember the last page viewed per gallery and show a Resume button/badge.'],
             ['enableReadHistory', 'Recently viewed log', 'Keep a local log of recently opened galleries accessible from the queue dock.'],
+            { toggle: 'enableContinueShelf', depends: 'enableReadProgress', name: 'Continue reading shelf', desc: 'Show a compact row of in-progress galleries above listing grids.' },
             ['enableGridQuickFilter', 'Grid instant quick-filter bar', 'Show a compact filter bar above listing grids to filter loaded cards by keyword, pages, or status.'],
             ['enableTagSelect', 'Tag Select', 'Build a search by clicking tags on a gallery page.'],
             ['enableSavedSearch', 'Saved searches', 'Keep favorite searches one click away under the search bar.'],
@@ -7450,7 +8104,7 @@
                 ['hide', 'Hide matching cards']
             ]},
             { toggle: 'blacklistPlaceholderReveal', depends: 'enableBlacklist', name: 'Show placeholder on hidden cards', desc: 'Replace hidden cards with a tap-to-reveal placeholder instead of collapsing the grid slot.' },
-            { text: 'blacklistTerms', depends: 'enableBlacklist', name: 'Blocked terms / tags', desc: 'Comma-separated words or prefixed rules (e.g. artist:foo, tag:guro, title:anthology).', placeholder: 'e.g. tag:guro, artist:name, yaoi' }
+            { custom: 'blacklistRules', depends: 'enableBlacklist', name: 'Blocked terms / tags', desc: 'Add rules with a type and term. One-tap block buttons on tags add rules automatically.' }
         ]}
     ];
 
@@ -7510,13 +8164,20 @@
                     </div>
                 </div>`;
 
-            const itemKey = (it) => (Array.isArray(it) ? it[0] : (it.toggle || it.range || it.select || it.text));
+            const customRow = (it) => `
+                <div class="nf-sub-row" data-depends="${escHtml(it.depends || '')}">
+                    <span class="nf-setting-name">${escHtml(it.name)}</span>
+                    ${it.desc ? `<span class="nf-setting-desc">${escHtml(it.desc)}</span>` : ''}
+                    <div class="nf-bl-manager-host" data-custom="${escHtml(it.custom)}"></div>
+                </div>`;
+
+            const itemKey = (it) => (Array.isArray(it) ? it[0] : (it.toggle || it.range || it.select || it.text || it.custom));
 
             const known = new Set();
             const rangeFmt = {};
             let settingsHtml = '';
             SETTINGS_UI.forEach(group => {
-                const rows = group.items.filter(it => itemKey(it) in DEFAULT_SETTINGS);
+                const rows = group.items.filter(it => (it && it.custom) || itemKey(it) in DEFAULT_SETTINGS);
                 if (!rows.length) return;
                 settingsHtml += `<div class="nf-section-title">${escHtml(group.title)}</div>`;
                 rows.forEach(it => {
@@ -7529,6 +8190,8 @@
                         settingsHtml += selectRow(it);
                     } else if (it.text) {
                         settingsHtml += textRow(it);
+                    } else if (it.custom) {
+                        settingsHtml += customRow(it);
                     } else {
                         rangeFmt[it.range] = it.fmt;
                         settingsHtml += rangeRow(it);
@@ -7666,6 +8329,11 @@
                 });
                 syncRangeState();
             };
+            overlay._nfSyncBlacklist = () => {
+                overlay.querySelectorAll('.nf-bl-manager-host').forEach(host => {
+                    renderBlacklistRuleManager(host);
+                });
+            };
 
             overlay.querySelector('#nf-save-settings-btn').onclick = () => {
                 const nextText = {};
@@ -7756,6 +8424,7 @@
             cb.checked = !!settings[cb.dataset.key];
         });
         if (overlay._nfSyncRanges) overlay._nfSyncRanges();
+        if (overlay._nfSyncBlacklist) overlay._nfSyncBlacklist();
 
         overlay._nfOpen();
     }
@@ -7765,7 +8434,7 @@
     // ==========================================================================
 
     let routerInstalled = false;
-    const OWN_UI_SELECTOR = '.queue-dock, .nf-dock-backdrop, .nf-modal-overlay, .nh-context-menu, .nh-cm-backdrop, .saved-search-extension, .nh-ss-quickrail, #nh-scroll-progress-wrap, .comments-scroll-btn';
+    const OWN_UI_SELECTOR = '.queue-dock, .nf-dock-backdrop, .nf-modal-overlay, .nh-context-menu, .nh-cm-backdrop, .saved-search-extension, .nh-ss-quickrail, #nh-scroll-progress-wrap, .comments-scroll-btn, #nf-continue-shelf, #nf-grid-filter-bar';
 
     const routeCleanups = new Set();
     function registerRouteCleanup(fn) {
@@ -7781,6 +8450,7 @@
 
     function cleanupGhostElements() {
         pageCountMetaFetched = 0;
+        queuePageReorderMode = false;
         nextQueueAfterCurrent = null;
         clearTimeout(blMetaPumpTimer);
         blMetaPumpTimer = null;
@@ -7863,6 +8533,8 @@
         syncQueueView();
         syncCommentsButton();
         initGridQuickFilterBar();
+        initContinueShelf();
+        if (/^\/g\/\d+\/?$/.test(window.location.pathname)) decorateGalleryTagBlockButtons();
         scan();
         if (window.location.pathname === '/') initPopularShortcut();
     }
@@ -8173,6 +8845,17 @@
                 setTagsOpen(openTagUi, false);
             }
 
+            const blkBtn = target.closest('.nf-tag-block-mini');
+            if (blkBtn) {
+                stopEvent(e);
+                const type = blkBtn.dataset.blkType || 'any';
+                const term = blkBtn.dataset.blkTerm || '';
+                const label = type === 'any' ? term : `${type}: ${term}`;
+                const added = addBlacklistRule(type, term);
+                showToast(added ? `Blocked ${label}` : 'That rule is already on the list');
+                return;
+            }
+
             const blPlaceholder = target.closest('.nf-bl-placeholder');
             if (blPlaceholder) {
                 stopEvent(e);
@@ -8182,6 +8865,21 @@
                     gal.classList.remove('nf-blacklisted-placeholder', 'nf-blacklisted-dim', 'nf-blacklisted-hide');
                     blPlaceholder.remove();
                 }
+                return;
+            }
+
+            const pinCardBtn = target.closest('.nf-q-card-pin-btn');
+            if (pinCardBtn) {
+                stopEvent(e);
+                toggleQueuePin(pinCardBtn.dataset.pinGid);
+                return;
+            }
+
+            const moveCardBtn = target.closest('.nf-q-card-move-btn');
+            if (moveCardBtn) {
+                stopEvent(e);
+                const dir = parseInt(moveCardBtn.dataset.moveDir, 10);
+                if (moveQueueItemBy(moveCardBtn.dataset.moveGid, dir)) renderQueuePage();
                 return;
             }
 
@@ -8340,7 +9038,7 @@
 
             if (settings.openInNewTab && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
                 const cardLink = target.closest(`${SEL.gallery} ${SEL.cover}, .queue-item a.cover-link`);
-                if (cardLink && !target.closest('.tag-trigger, .tag-popup, .queue-trigger, .queue-remove, .hotzone, .seek-container, .remove-button, .nf-resume-badge, .nf-q-top-btn, .nf-q-card-top-btn')) {
+                if (cardLink && !target.closest('.tag-trigger, .tag-popup, .queue-trigger, .queue-remove, .hotzone, .seek-container, .remove-button, .nf-resume-badge, .nf-q-top-btn, .nf-q-card-top-btn, .nf-q-card-pin-btn, .nf-q-card-move-btn, .nf-q-pin-btn')) {
                     if (cardLink.getAttribute('target') !== '_blank') {
                         cardLink.setAttribute('target', '_blank');
                         cardLink.setAttribute('rel', 'noopener noreferrer');
