@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NHentai Flow
 // @namespace    NEnhanced
-// @version      2.0.1-mobile-v44
+// @version      2.0.1-mobile-v45
 // @description  Flip through gallery pages directly on a card, save galleries to your reading queue, scroll to the next results page, and more. Optimized & mobile-friendly build.
 // @author       ortabinkilng
 // @downloadURL  https://raw.githubusercontent.com/ortabinkilng/nf-7q4x9k2-mirror/main/Nhentai.user.js
@@ -8313,7 +8313,7 @@
                         ${dataHtml}
                     </div>
                     <div class="nf-modal-footer">
-                        <a class="nf-footer-hint" href="https://sleazyfork.org/scripts/557178" target="_blank" rel="noopener noreferrer">
+                        <a class="nf-footer-hint" href="https://github.com/ortabinkilng/nf-7q4x9k2-mirror#readme" target="_blank" rel="noopener noreferrer">
                             <i class="fa fa-question-circle" aria-hidden="true"></i> Help
                         </a>
                         <div class="nf-footer-actions">
