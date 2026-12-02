@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NHentai Flow
 // @namespace    NEnhanced
-// @version      2.0.1-mobile-v48
+// @version      2.0.1-mobile-v49
 // @description  Flip through gallery pages directly on a card, save galleries to your reading queue, scroll to the next results page, and more. Optimized & mobile-friendly build.
 // @author       ortabinkilng
 // @downloadURL  https://raw.githubusercontent.com/ortabinkilng/nf-7q4x9k2-mirror/main/Nhentai.user.js
@@ -220,6 +220,7 @@
         if (idx > -1) readHistoryList.splice(idx, 1);
         readHistoryList.unshift(entry);
         saveReadHistoryList();
+        if (typeof updateAllMarkers === 'function') updateAllMarkers(sid);
     }
 
     function getReadProgress(id) {
@@ -239,6 +240,7 @@
             saveReadProgressMap();
         }
         recordReadHistory(sid, pg, knownTotal, title, coverUrl);
+        if (typeof updateAllMarkers === 'function') updateAllMarkers(sid);
     }
 
     function clearReadProgress(id) {
@@ -246,6 +248,7 @@
         if (sid in readProgressMap) {
             delete readProgressMap[sid];
             saveReadProgressMap();
+            if (typeof updateAllMarkers === 'function') updateAllMarkers(sid);
         }
     }
 
@@ -1354,7 +1357,8 @@
         @media (min-width: 600px) { span.username { display: none; } }
 
         /* --- HIGHLIGHT VISITED --- */
-        body.f-visited .gallery a:visited .caption { background: #3d643f !important; }
+        body.f-visited .gallery a:visited .caption,
+        body.f-visited .gallery.nf-read .caption { background: #3d643f !important; }
 
         /* --- MARKERS SYSTEM --- */
         .reading-marker { position: absolute; top: -2px; left: 50%; transform: translateX(-50%); font-size: 14px; line-height: 1; white-space: nowrap; z-index: 5; pointer-events: none; filter: drop-shadow(0 0 1px #000); }
@@ -2897,6 +2901,7 @@
                     readHistoryList = [];
                     saveReadHistoryList();
                     renderHistoryBody();
+                    if (typeof updateAllMarkers === 'function') updateAllMarkers();
                 }
             };
             overlay.querySelector('#nf-hist-body').addEventListener('click', (e) => {
@@ -4886,6 +4891,9 @@
             } else {
                 resumeBadge.style.display = 'none';
             }
+            const sid = String(id);
+            const isRead = settings.highlightVisited && (!!readProgressMap[sid] || readHistoryList.some(h => String(h.id) === sid));
+            gallery.classList.toggle('nf-read', isRead);
             const state = states.get(id);
             let meta = metaCache.get(id);
             if (!meta) {
@@ -9299,6 +9307,7 @@
         step(initGridQuickFilterBar);
         step(initContinueShelf);
         step(applyGridQuickFilter);
+        step(updateAllMarkers);
     }
 
     let lastArrowNav = 0;
