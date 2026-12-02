@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NHentai Flow
 // @namespace    NEnhanced
-// @version      2.0.1-mobile-v39
+// @version      2.0.1-mobile-v40
 // @description  Flip through gallery pages directly on a card, save galleries to your reading queue, scroll to the next results page, and more. Optimized & mobile-friendly build.
 // @author       ortabinkilng
 // @downloadURL  https://raw.githubusercontent.com/ortabinkilng/nf-7q4x9k2-mirror/main/Nhentai.user.js
@@ -8623,6 +8623,8 @@
             captureNativePagination();
             if (isQueueView()) syncQueueView();
             syncCommentsButton();
+            initGridQuickFilterBar();
+            initContinueShelf();
 
             if (isReader) {
                 const ic = document.querySelector(SEL.imageContainer);
@@ -8777,6 +8779,8 @@
         step(initFavoritesPage);
         step(initContextMenu);
         step(() => applyBlacklistToAllCards(true));
+        step(initGridQuickFilterBar);
+        step(initContinueShelf);
         step(applyGridQuickFilter);
     }
 
