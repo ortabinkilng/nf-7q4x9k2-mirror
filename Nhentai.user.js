@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NHentai Flow
 // @namespace    NEnhanced
-// @version      2.0.1-mobile-v37
+// @version      2.0.1-mobile-v38
 // @description  Flip through gallery pages directly on a card, save galleries to your reading queue, scroll to the next results page, and more. Optimized & mobile-friendly build.
 // @author       ortabinkilng
 // @downloadURL  https://raw.githubusercontent.com/ortabinkilng/nf-7q4x9k2-mirror/main/Nhentai.user.js
@@ -8714,7 +8714,10 @@
         const safeRight = parseFloat(rootStyle.getPropertyValue('--nf-sar')) || 0;
         const touch = parseFloat(rootStyle.getPropertyValue('--nf-touch')) || 44;
         const right = Math.max(0, Math.round((gutter + safeRight - touch) * 5) / 10);
-        const controlY = Math.max(0, Math.round((navRect.height - touch) * 5) / 10);
+        // Align to the search row, not expanded nav height. When the mobile menu opens,
+        // nav height grows and (navHeight-touch)/2 would push the hamburger far down.
+        const rawControlY = formRect.top - navRect.top;
+        const controlY = Math.max(0, Math.min(24, Math.round((Number.isFinite(rawControlY) ? rawControlY : 0) * 10) / 10));
         root.style.setProperty('--nf-nav-gutter', `${Math.round(gutter)}px`);
         root.style.setProperty('--nf-hamburger-right', `${right}px`);
         root.style.setProperty('--nf-nav-control-y', `${controlY}px`);
