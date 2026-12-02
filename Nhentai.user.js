@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NHentai Flow
 // @namespace    NEnhanced
-// @version      2.0.1-mobile-v38
+// @version      2.0.1-mobile-v39
 // @description  Flip through gallery pages directly on a card, save galleries to your reading queue, scroll to the next results page, and more. Optimized & mobile-friendly build.
 // @author       ortabinkilng
 // @downloadURL  https://raw.githubusercontent.com/ortabinkilng/nf-7q4x9k2-mirror/main/Nhentai.user.js
@@ -758,9 +758,13 @@
         }
 
         const items = getContinueShelfItems();
-        const firstContainer = document.querySelector('#content .index-container:not(.index-popular)');
-        if (!items.length || !firstContainer || !firstContainer.parentNode) {
+        if (!items.length) {
             if (existing) existing.remove();
+            return;
+        }
+
+        const firstContainer = document.querySelector('#content .index-container:not(.index-popular)');
+        if ((!firstContainer || !firstContainer.parentNode) && !(existing && existing.isConnected)) {
             return;
         }
 
@@ -5819,8 +5823,7 @@
         const link = document.createElement('a');
         link.href = '/search/?q=pages%3A%3E0&sort=popular-today';
         link.className = 'btn btn-secondary btn-view-all-popular';
-        link.style.display = 'block';
-        link.style.marginTop = '5px';
+        link.style.cssText = 'display:flex;width:100%;margin-top:5px;justify-content:center;align-items:center;gap:6px;text-decoration:none;';
         link.innerHTML = "<i class=\"fa fa-compass\"></i> Explore Today's Trending";
         popularContainer.appendChild(link);
 
@@ -5828,7 +5831,7 @@
             const randBtn = document.createElement('button');
             randBtn.type = 'button';
             randBtn.className = 'btn btn-secondary nf-index-random-btn';
-            randBtn.style.cssText = 'display:block;width:100%;margin-top:6px;justify-content:center;';
+            randBtn.style.cssText = 'display:flex;width:100%;margin-top:6px;justify-content:center;align-items:center;gap:6px;';
             randBtn.innerHTML = '<i class="fa fa-random"></i> Random Gallery';
             randBtn.onclick = async () => {
                 if (randBtn.dataset.busy) return;
