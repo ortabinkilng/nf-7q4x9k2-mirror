@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NHentai Flow
 // @namespace    NEnhanced
-// @version      2.0.1-mobile-v47
+// @version      2.0.1-mobile-v48
 // @description  Flip through gallery pages directly on a card, save galleries to your reading queue, scroll to the next results page, and more. Optimized & mobile-friendly build.
 // @author       ortabinkilng
 // @downloadURL  https://raw.githubusercontent.com/ortabinkilng/nf-7q4x9k2-mirror/main/Nhentai.user.js
@@ -53,12 +53,16 @@
         readerEndPrompt: true,
         enableGridQuickFilter: true,
         enableReadHistory: true,
-        enableContinueShelf: true
+        enableContinueShelf: true,
+        readingDailyGoal: 0,
+        readingWeeklyGoal: 0
     };
 
     const NUM_LIMITS = {
         smartNavScroll: [300, 6000, 100],
-        smartNavSwipe: [100, 900, 25]
+        smartNavSwipe: [100, 900, 25],
+        readingDailyGoal: [0, 200, 1],
+        readingWeeklyGoal: [0, 200, 1]
     };
 
     function numSetting(key) {
@@ -97,6 +101,11 @@
                 out[k] = stored[k];
             });
         }
+        Object.keys(NUM_LIMITS).forEach(k => {
+            if (typeof out[k] !== 'number' || !Number.isFinite(out[k])) { out[k] = DEFAULT_SETTINGS[k]; return; }
+            const [min, max] = NUM_LIMITS[k];
+            out[k] = Math.min(max, Math.max(min, out[k]));
+        });
         return out;
     }
 
@@ -116,6 +125,9 @@
     const READ_HISTORY_KEY = 'nhentai_read_history_v1';
     const READ_PROGRESS_MAX = 400;
     const READ_HISTORY_MAX = 120;
+    const GALLERY_NOTES_KEY = 'nhentai_gallery_notes_v1';
+    const GALLERY_NOTES_MAX = 300;
+    const BACKUP_META_KEY = 'nhentai_flow_backup_meta_v1';
 
     let readProgressMap = readJSON(READ_PROGRESS_KEY, {});
     if (!readProgressMap || typeof readProgressMap !== 'object' || Array.isArray(readProgressMap)) {
@@ -123,6 +135,12 @@
     }
 
     let readHistoryList = readList(READ_HISTORY_KEY);
+    let galleryNotesMap = readJSON(GALLERY_NOTES_KEY, {});
+    if (!galleryNotesMap || typeof galleryNotesMap !== 'object' || Array.isArray(galleryNotesMap)) {
+        galleryNotesMap = {};
+    }
+    let backupMeta = readJSON(BACKUP_META_KEY, {});
+    if (!backupMeta || typeof backupMeta !== 'object' || Array.isArray(backupMeta)) backupMeta = {};
 
     function saveReadProgressMap() {
         try {
@@ -142,6 +160,41 @@
             }
             localStorage.setItem(READ_HISTORY_KEY, JSON.stringify(readHistoryList));
         } catch (e) {}
+    }
+
+    function saveGalleryNotesMap() {
+        try {
+            const entries = Object.entries(galleryNotesMap)
+                .filter(([, v]) => v && typeof v.note === 'string' && v.note.trim())
+                .sort((a, b) => (b[1]?.ts || 0) - (a[1]?.ts || 0))
+                .slice(0, GALLERY_NOTES_MAX);
+            galleryNotesMap = Object.fromEntries(entries);
+            localStorage.setItem(GALLERY_NOTES_KEY, JSON.stringify(galleryNotesMap));
+        } catch (e) {}
+    }
+
+    function getGalleryNote(id) {
+        const entry = galleryNotesMap[String(id)];
+        return entry && typeof entry.note === 'string' ? entry.note : '';
+    }
+
+    function setGalleryNote(id, note) {
+        const sid = String(id);
+        if (!/^[1-9]\d*$/.test(sid)) return;
+        const text = String(note || '').slice(0, 500).trim();
+        if (!text) {
+            if (galleryNotesMap[sid]) {
+                delete galleryNotesMap[sid];
+                saveGalleryNotesMap();
+            }
+            return;
+        }
+        galleryNotesMap[sid] = { note: text, ts: Date.now() };
+        saveGalleryNotesMap();
+    }
+
+    function saveBackupMeta() {
+        try { localStorage.setItem(BACKUP_META_KEY, JSON.stringify(backupMeta)); } catch (e) {}
     }
 
     function recordReadHistory(id, page = 1, total = 0, title = '', coverUrl = '') {
@@ -233,12 +286,19 @@
     function parseBlacklistTerms(raw) {
         return String(raw || '')
             .split(/[,\n]+/)
-            .map(entry => entry.trim().toLowerCase())
+            .map(entry => entry.trim())
             .filter(Boolean)
             .map(entry => {
-                const m = entry.match(/^(tag|artist|group|parody|character|language|category|title):\s*(.+)$/);
-                if (m) return { type: m[1], term: m[2].replace(/^["']|["']$/g, '').trim() };
-                return { type: 'any', term: entry.replace(/^["']|["']$/g, '').trim() };
+                let disabled = false;
+                let working = entry;
+                if (working.startsWith('!')) {
+                    disabled = true;
+                    working = working.slice(1).trim();
+                }
+                const lower = working.toLowerCase();
+                const m = lower.match(/^(tag|artist|group|parody|character|language|category|title):\s*(.+)$/);
+                if (m) return { type: m[1], term: m[2].replace(/^["']|["']$/g, '').trim(), disabled, raw: entry };
+                return { type: 'any', term: lower.replace(/^["']|["']$/g, '').trim(), disabled, raw: entry };
             })
             .filter(r => r.term.length > 0);
     }
@@ -248,7 +308,7 @@
         const raw = String(settings.blacklistTerms);
         if (raw === parsedBlacklistCacheKey) return parsedBlacklistRules;
         parsedBlacklistCacheKey = raw;
-        parsedBlacklistRules = parseBlacklistTerms(raw);
+        parsedBlacklistRules = parseBlacklistTerms(raw).filter(r => !r.disabled);
         return parsedBlacklistRules;
     }
 
@@ -274,7 +334,22 @@
         const entry = normalizeBlacklistEntry(type, term);
         if (!entry) return false;
         const list = getRawBlacklistEntries();
-        if (list.some(existing => existing.toLowerCase() === entry.toLowerCase())) return false;
+        const entryKey = entry.toLowerCase();
+        const idx = list.findIndex(existing => {
+            const e = String(existing || '').trim().toLowerCase();
+            return e === entryKey || e === `!${entryKey}`;
+        });
+        if (idx > -1) {
+            const existing = String(list[idx] || '').trim();
+            if (existing.startsWith('!')) {
+                list[idx] = existing.slice(1).trim();
+                settings.blacklistTerms = list.join(', ');
+                parsedBlacklistCacheKey = null;
+                saveSettings();
+                return true;
+            }
+            return false;
+        }
         list.push(entry);
         settings.blacklistTerms = list.join(', ');
         parsedBlacklistCacheKey = null;
@@ -296,8 +371,26 @@
 
     function blacklistEntryLabel(entry) {
         const parsed = parseBlacklistTerms(entry)[0];
-        if (!parsed) return String(entry || '');
+        if (!parsed) return String(entry || '').replace(/^!\s*/, '');
         return parsed.type === 'any' ? parsed.term : `${parsed.type}:${parsed.term}`;
+    }
+
+    function isBlacklistEntryDisabled(entry) {
+        return String(entry || '').trim().startsWith('!');
+    }
+
+    function toggleBlacklistRule(entry) {
+        const key = String(entry || '').trim().toLowerCase();
+        if (!key) return false;
+        const list = getRawBlacklistEntries();
+        const idx = list.findIndex(existing => existing.toLowerCase() === key);
+        if (idx < 0) return false;
+        const cur = list[idx].trim();
+        list[idx] = cur.startsWith('!') ? cur.slice(1).trim() : `!${cur}`;
+        settings.blacklistTerms = list.join(', ');
+        parsedBlacklistCacheKey = null;
+        saveSettings();
+        return true;
     }
 
     function renderBlacklistRuleManager(container) {
@@ -320,7 +413,12 @@
                     ${entries.length
                         ? entries.map(entry => {
                             const label = blacklistEntryLabel(entry);
-                            return `<span class="nf-bl-rule"><span class="nf-bl-rule-label">${escHtml(label)}</span><button type="button" class="nf-bl-rule-remove" data-rule="${escHtml(entry)}" title="Remove rule" aria-label="Remove ${escHtml(label)}"><i class="fa fa-times"></i></button></span>`;
+                            const disabled = isBlacklistEntryDisabled(entry);
+                            return `<span class="nf-bl-rule${disabled ? ' is-disabled' : ''}">
+                                <button type="button" class="nf-bl-rule-toggle" data-rule="${escHtml(entry)}" title="${disabled ? 'Enable rule' : 'Temporarily disable rule'}" aria-label="${disabled ? 'Enable' : 'Disable'} ${escHtml(label)}" aria-pressed="${disabled ? 'false' : 'true'}"><i class="fa ${disabled ? 'fa-toggle-off' : 'fa-toggle-on'}"></i></button>
+                                <span class="nf-bl-rule-label">${escHtml(label)}</span>
+                                <button type="button" class="nf-bl-rule-remove" data-rule="${escHtml(entry)}" title="Remove rule" aria-label="Remove ${escHtml(label)}"><i class="fa fa-times"></i></button>
+                            </span>`;
                         }).join('')
                         : '<span class="nf-bl-empty">No blocked terms yet. Add one below, or use the block button on a tag.</span>'}
                 </div>
@@ -359,6 +457,12 @@
                 }
             });
         }
+        container.querySelectorAll('.nf-bl-rule-toggle').forEach(btn => {
+            btn.onclick = () => {
+                toggleBlacklistRule(btn.dataset.rule);
+                renderBlacklistRuleManager(container);
+            };
+        });
         container.querySelectorAll('.nf-bl-rule-remove').forEach(btn => {
             btn.onclick = () => {
                 removeBlacklistRule(btn.dataset.rule);
@@ -1512,6 +1616,18 @@
         .nf-stat-card.is-hero .nf-stat-value { font-size: 22px; }
         .nf-stat-label { font-size: 11px; font-weight: 700; color: #b7b7b7; text-transform: uppercase; letter-spacing: 0.04em; line-height: 1.3; }
         .nf-stat-sub { margin-top: 4px; font-size: 12px; color: #949494; line-height: 1.35; }
+        .nf-stats-goals { margin: 0 2px 12px; padding: 12px; background: #303030; border: 1px solid #3f3f3f; border-radius: 10px; }
+        .nf-stats-goals-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 10px; font-weight: 700; color: #eee; font-size: 13px; }
+        .nf-stats-goals-sub { font-size: 11px; color: #999; font-weight: 500; }
+        .nf-stats-goals-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+        .nf-goal-bar { height: 6px; background: #252525; border-radius: 999px; overflow: hidden; margin-top: 8px; }
+        .nf-goal-fill { height: 100%; background: linear-gradient(90deg, #ed2553, #ff6b8d); border-radius: 999px; }
+        .nf-goal-meta { font-size: 10px; color: #aaa; margin-top: 4px; font-variant-numeric: tabular-nums; }
+        .nf-goal-controls { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; margin-top: 10px; }
+        .nf-goal-control { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: #bbb; font-weight: 600; }
+        .nf-goal-input { width: 96px; height: 34px; background: #262626; border: 1px solid #3a3a3a; border-radius: 6px; color: #fff; padding: 0 8px; font-size: 13px; }
+        .nf-goal-input:focus { outline: none; border-color: #ed2553; }
+        .nf-goal-hint { font-size: 11px; color: #888; padding-bottom: 8px; }
         .nf-stats-note { font-size: 12px; color: #999; line-height: 1.5; margin: 0; padding: 2px 2px 0; }
         .nf-btn { -webkit-appearance: none; appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; padding: 9px 14px; border: none; border-radius: 4px; background: #2a2a2a; color: var(--nf-text); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; transition: background .12s, border-color .12s; }
         .nf-btn:hover:not(:disabled) { background: #343434; }
@@ -1532,6 +1648,8 @@
             .nf-data-grid { grid-template-columns: 1fr; }
             .nf-stats-hero { grid-template-columns: repeat(2, minmax(0, 1fr)); }
             .nf-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .nf-stats-goals-cards { grid-template-columns: 1fr; }
+            .nf-goal-input { width: 100%; min-height: var(--nf-touch); }
         }
 
         /* --- GALLERY PAGE BTN --- */
@@ -1749,11 +1867,35 @@
             font-size: 9px; font-weight: 800; padding: 1px 4px; border-radius: 3px;
             pointer-events: none;
         }
+        .queue-item .nf-q-note-badge {
+            position: absolute; bottom: 3px; left: 3px; z-index: 4;
+            background: rgba(40, 40, 40, 0.92); color: #f0c75e;
+            font-size: 9px; padding: 2px 4px; border-radius: 3px; line-height: 1;
+            pointer-events: none;
+        }
         .btn-resume-read { background: #ed2553 !important; color: #fff !important; }
         .btn-resume-read:hover { background: #ff3b6a !important; }
         body:not(.f-read-progress) .nf-resume-badge,
         body:not(.f-read-progress) .nf-q-resume,
         body:not(.f-read-progress) .btn-resume-read { display: none !important; }
+
+        .nf-gallery-note {
+            margin-top: 10px; padding: 10px; border-radius: 8px;
+            background: #2b2b2b; border: 1px solid #3a3a3a;
+        }
+        .nf-gallery-note-head { display: flex; justify-content: space-between; gap: 8px; align-items: center; font-size: 12px; font-weight: 700; color: #ddd; margin-bottom: 8px; }
+        .nf-gallery-note-status { font-size: 11px; color: #999; font-weight: 500; }
+        .nf-gallery-note-input {
+            width: 100%; min-height: 64px; resize: vertical; background: #222; color: #eee;
+            border: 1px solid #3a3a3a; border-radius: 6px; padding: 8px 10px; font: inherit; font-size: 13px; line-height: 1.4;
+        }
+        .nf-gallery-note-input:focus { outline: none; border-color: #ed2553; }
+        .nf-gallery-note-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+        .nf-gallery-note-actions .nf-btn { min-height: 34px; padding: 6px 12px; font-size: 12px; }
+        @media (pointer: coarse) {
+            .nf-gallery-note-input { font-size: 16px; }
+            .nf-gallery-note-actions .nf-btn { min-height: var(--nf-touch); font-size: 13px; }
+        }
 
         /* --- BLACKLIST FILTER & PLACEHOLDER --- */
         .gallery.nf-blacklisted-dim { opacity: 0.16; filter: grayscale(85%); transition: opacity 0.18s, filter 0.18s; }
@@ -1794,12 +1936,18 @@
             display: inline-flex; align-items: stretch; border-radius: 4px; overflow: hidden;
             background: #3a2323; border: 1px solid #5c3030;
         }
+        .nf-bl-rule.is-disabled { background: #2f2f2f; border-color: #444; opacity: 0.78; }
         .nf-bl-rule-label { padding: 4px 8px; font-size: 11px; color: #f0c0c0; display: inline-flex; align-items: center; }
-        .nf-bl-rule-remove {
+        .nf-bl-rule.is-disabled .nf-bl-rule-label { color: #aaa; text-decoration: line-through; }
+        .nf-bl-rule-toggle, .nf-bl-rule-remove {
             border: none; background: rgba(0,0,0,.2); color: #e08a8a; cursor: pointer;
             width: 26px; display: inline-flex; align-items: center; justify-content: center;
             font-size: 11px; padding: 0;
         }
+        .nf-bl-rule-toggle { color: #9ad1a0; }
+        .nf-bl-rule.is-disabled .nf-bl-rule-toggle { color: #888; }
+        .nf-bl-rule-toggle:hover { background: #2f5a35; color: #fff; }
+        .nf-bl-rule.is-disabled .nf-bl-rule-toggle:hover { background: #444; color: #fff; }
         .nf-bl-rule-remove:hover { background: #7a2c2c; color: #fff; }
         .nf-bl-empty { font-size: 11px; color: #888; font-style: italic; }
         .nf-bl-add-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
@@ -1820,7 +1968,7 @@
             .nf-bl-type, .nf-bl-term, .nf-bl-add-btn { height: var(--nf-touch); font-size: 14px; }
             .nf-bl-rule { min-height: var(--nf-touch); }
             .nf-bl-rule-label { padding: 8px 10px; font-size: 12px; }
-            .nf-bl-rule-remove { width: var(--nf-touch); font-size: 13px; }
+            .nf-bl-rule-toggle, .nf-bl-rule-remove { width: var(--nf-touch); font-size: 13px; }
             .nf-bl-clear-all { min-height: var(--nf-touch); padding: 8px 0; }
         }
 
@@ -1963,6 +2111,12 @@
             display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
             justify-content: flex-end; max-width: calc(100% - 12px);
         }
+        .nf-q-card-note {
+            position: absolute; left: 6px; bottom: 42px; z-index: 24;
+            background: rgba(40,40,40,.92); color: #f0c75e; border-radius: 4px;
+            padding: 3px 6px; font-size: 11px; line-height: 1; pointer-events: none;
+            box-shadow: 0 2px 6px rgba(0,0,0,.35);
+        }
         .nf-q-card-pin-btn, .nf-q-card-move-btn {
             background: rgba(24, 24, 24, 0.88); color: #fff; border: none;
             border-radius: 4px; min-width: 26px; height: 26px; padding: 0 6px;
@@ -2012,14 +2166,25 @@
 
         /* --- HISTORY LIST IN MODAL --- */
         .nf-hist-item {
-            display: flex; align-items: center; gap: 10px; padding: 8px;
-            border-radius: 6px; background: #232323; margin-bottom: 6px; text-decoration: none !important; color: #eaeaea !important;
+            display: flex; align-items: center; gap: 8px; padding: 8px;
+            border-radius: 6px; background: #232323; margin-bottom: 6px; color: #eaeaea;
         }
         .nf-hist-item:hover { background: #2e2e2e; }
+        .nf-hist-main {
+            display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0;
+            text-decoration: none !important; color: inherit !important;
+        }
         .nf-hist-thumb { width: 42px; height: 58px; object-fit: cover; border-radius: 4px; background: #141414; flex: none; }
         .nf-hist-meta { flex: 1; min-width: 0; }
         .nf-hist-title { font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .nf-hist-sub { font-size: 11px; color: #999; margin-top: 2px; }
+        .nf-hist-note { font-size: 11px; color: #c9b07a; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .nf-hist-note-btn {
+            flex: none; width: 34px; height: 34px; border: none; border-radius: 6px;
+            background: #3a3a3a; color: #ddd; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+        }
+        .nf-hist-note-btn:hover { background: #4a4a4a; color: #fff; }
+        @media (pointer: coarse) { .nf-hist-note-btn { width: var(--nf-touch); height: var(--nf-touch); } }
 
         .nf-page-filter-bar { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
         .nf-page-pill { background: #363636; color: #ddd; border: 1px solid #4d4d4d; border-radius: 4px; padding: 3px 7px; font-size: 11px; font-weight: 700; cursor: pointer; }
@@ -2093,7 +2258,7 @@
         }
         @media (max-width: 360px) {
             .nf-data-grid { grid-template-columns: 1fr; }
-            .nf-stats-hero, .nf-stats-grid { grid-template-columns: 1fr; }
+            .nf-stats-hero, .nf-stats-grid, .nf-stats-goals-cards { grid-template-columns: 1fr; }
         }
         @media (max-width: 644px) {
             nav #hamburger {
@@ -2672,6 +2837,34 @@
         });
     }
 
+    function getQueueResumeCandidate(list = readingQueue) {
+        for (const item of list) {
+            const status = getQueueItemStatus(item);
+            if (status !== 'completed') return item;
+        }
+        return null;
+    }
+
+    function openQueueItem(item) {
+        if (!item) return false;
+        const sid = String(item.id);
+        const prog = settings.enableReadProgress ? getReadProgress(sid) : null;
+        const page = (prog && prog.page > 1) ? prog.page : 1;
+        const url = `/g/${encodeURIComponent(sid)}/${page}/`;
+        if (settings.openInNewTab) window.open(url, '_blank', 'noopener,noreferrer');
+        else window.location.assign(url);
+        return true;
+    }
+
+    function resumeNextFromQueue(list = readingQueue) {
+        const candidate = getQueueResumeCandidate(list);
+        if (!candidate) {
+            showToast('No in-progress or unread item in this queue view');
+            return false;
+        }
+        return openQueueItem(candidate);
+    }
+
     function openHistoryModal() {
         let overlay = document.getElementById('nf-history-modal');
         if (!overlay) {
@@ -2706,6 +2899,20 @@
                     renderHistoryBody();
                 }
             };
+            overlay.querySelector('#nf-hist-body').addEventListener('click', (e) => {
+                const noteBtn = e.target.closest('.nf-hist-note-btn');
+                if (!noteBtn) return;
+                e.preventDefault();
+                e.stopPropagation();
+                const id = noteBtn.dataset.noteId;
+                if (!id) return;
+                const current = getGalleryNote(id);
+                const next = window.prompt(`Private note for #${id} (leave empty to clear):`, current);
+                if (next === null) return;
+                setGalleryNote(id, next);
+                renderHistoryBody();
+                showToast(getGalleryNote(id) ? 'Note saved' : 'Note cleared');
+            });
             attachSheetSwipeDismiss(overlay.querySelector('.nf-modal'), () => overlay.querySelector('.nf-modal-body'), closeHist);
         }
 
@@ -2723,14 +2930,20 @@
                 const href = pg > 1 ? `/g/${escHtml(item.id)}/${pg}/` : `/g/${escHtml(item.id)}/`;
                 const ago = new Date(item.ts || Date.now()).toLocaleDateString();
                 const pgLabel = tot ? `Page ${pg} / ${tot}` : `Page ${pg}`;
+                const note = getGalleryNote(item.id);
+                const noteHtml = note ? `<div class="nf-hist-note"><i class="fa fa-sticky-note"></i> ${escHtml(note)}</div>` : '';
                 return `
-                    <a class="nf-hist-item" href="${href}"${newTabAttrs}>
-                        <img class="nf-hist-thumb" src="${escHtml(safeUrl(item.coverUrl))}" loading="lazy">
-                        <div class="nf-hist-meta">
-                            <div class="nf-hist-title">${escHtml(item.title || `#${item.id}`)}</div>
-                            <div class="nf-hist-sub">#${escHtml(item.id)} &bull; ${pgLabel} &bull; ${escHtml(ago)}</div>
-                        </div>
-                    </a>
+                    <div class="nf-hist-item">
+                        <a class="nf-hist-main" href="${href}"${newTabAttrs}>
+                            <img class="nf-hist-thumb" src="${escHtml(safeUrl(item.coverUrl))}" loading="lazy">
+                            <div class="nf-hist-meta">
+                                <div class="nf-hist-title">${escHtml(item.title || `#${item.id}`)}</div>
+                                <div class="nf-hist-sub">#${escHtml(item.id)} &bull; ${pgLabel} &bull; ${escHtml(ago)}</div>
+                                ${noteHtml}
+                            </div>
+                        </a>
+                        <button type="button" class="nf-hist-note-btn" data-note-id="${escHtml(item.id)}" title="${note ? 'Edit private note' : 'Add private note'}" aria-label="${note ? 'Edit' : 'Add'} note for ${escHtml(item.id)}"><i class="fa ${note ? 'fa-edit' : 'fa-sticky-note'}"></i></button>
+                    </div>
                 `;
             }).join('');
         };
@@ -2798,7 +3011,7 @@
 
         const startIdx = (dockCurrentPage - 1) * DOCK_ITEMS_PER_PAGE;
         const currentItems = filteredQueue.slice(startIdx, startIdx + DOCK_ITEMS_PER_PAGE);
-        const pageKey = `${dockCurrentPage}:${dockFilterQuery}:${dockFilterStatus}:${currentItems.map(i => `${i.id}@${getReadProgress(i.id)?.page || 1}@${isQueueItemPinned(i) ? 1 : 0}`).join(',')}:${settings.openInNewTab ? 1 : 0}`;
+        const pageKey = `${dockCurrentPage}:${dockFilterQuery}:${dockFilterStatus}:${currentItems.map(i => `${i.id}@${getReadProgress(i.id)?.page || 1}@${isQueueItemPinned(i) ? 1 : 0}@${getGalleryNote(i.id) ? 1 : 0}`).join(',')}:${settings.openInNewTab ? 1 : 0}`;
 
         if (list.dataset.pageKey === pageKey) {
             list.querySelectorAll('.queue-item').forEach(el => {
@@ -2810,6 +3023,8 @@
             list.innerHTML = currentItems.map((item, idx) => {
                 const prog = settings.enableReadProgress ? getReadProgress(item.id) : null;
                 const resumeBadge = (prog && prog.page > 1) ? `<span class="nf-q-resume">p.${prog.page}</span>` : '';
+                const noteText = getGalleryNote(item.id);
+                const noteBadge = noteText ? `<span class="nf-q-note-badge" title="${escHtml(noteText)}"><i class="fa fa-sticky-note"></i></span>` : '';
                 const targetHref = (prog && prog.page > 1) ? `/g/${escHtml(item.id)}/${prog.page}/` : escHtml(safeUrl(item.galleryUrl));
                 const pinned = isQueueItemPinned(item);
                 const showTopBtn = !(dockCurrentPage === 1 && idx === 0 && !dockFilterQuery && dockFilterStatus === 'all') && !pinned;
@@ -2827,6 +3042,7 @@
                     ${topBtnHtml}
                     ${pinBtnHtml}
                     ${resumeBadge}
+                    ${noteBadge}
                     <a href="${targetHref}" class="cover-link"${newTabAttrs}>
                         <img src="${escHtml(safeUrl(item.coverUrl))}" loading="lazy">
                     </a>
@@ -2878,6 +3094,7 @@
                 <div class="queue-header">
                     <div class="queue-header-actions">
                         <span class="queue-btn-action queue-edit-mode">Delete Mode</span>
+                        <span class="queue-btn-action queue-resume-next" title="Resume next in-progress or unread item"><i class="fa fa-play"></i> Resume</span>
                         <a href="/?view=queue" class="queue-btn-action queue-view-full">View Page</a>
                         <span class="queue-btn-action queue-history-btn" title="Recently viewed galleries"><i class="fa fa-history"></i></span>
                         <span class="queue-btn-action queue-copy-ids" title="Copy all queued IDs"><i class="fa fa-copy"></i> IDs</span>
@@ -2996,6 +3213,10 @@
             pruneBtn.onclick = () => removeCompletedFromQueue();
         }
 
+        const resumeBtn = dock.querySelector('.queue-resume-next');
+        if (resumeBtn) {
+            resumeBtn.onclick = () => resumeNextFromQueue(filterQueueList(readingQueue, dockFilterQuery, dockFilterStatus));
+        }
         const histBtn = dock.querySelector('.queue-history-btn');
         if (histBtn) {
             histBtn.onclick = () => openHistoryModal();
@@ -3398,6 +3619,14 @@
             });
         }
 
+        const resumeNextBtn = document.createElement('button');
+        resumeNextBtn.className = 'btn-q-tool';
+        resumeNextBtn.style.marginRight = '8px';
+        resumeNextBtn.setAttribute('data-text', 'Resume Next');
+        resumeNextBtn.textContent = 'Resume Next';
+        resumeNextBtn.title = 'Open the next in-progress or unread gallery in this queue view';
+        resumeNextBtn.onclick = () => resumeNextFromQueue(filteredItems);
+
         const discoverBtn = document.createElement('button');
         discoverBtn.className = 'q-discover';
         discoverBtn.textContent = 'Surprise Me';
@@ -3458,6 +3687,7 @@
             rightGroup.appendChild(reorderBtn);
         }
 
+        if (readingQueue.length > 0) rightGroup.appendChild(resumeNextBtn);
         rightGroup.appendChild(discoverBtn);
         const discoverInfo = document.createElement('details');
         discoverInfo.className = 'q-discover-info';
@@ -3610,6 +3840,8 @@
                     : '';
                 const pinBtn = `<button type="button" class="nf-q-card-pin-btn${pinned ? ' is-pinned' : ''}" data-pin-gid="${escHtml(item.id)}" title="${pinned ? 'Unpin from top' : 'Pin to top'}" aria-pressed="${pinned ? 'true' : 'false'}"><i class="fa fa-thumb-tack"></i></button>`;
 
+                const noteText = getGalleryNote(item.id);
+                const noteBadge = noteText ? `<span class="nf-q-card-note" title="${escHtml(noteText)}"><i class="fa fa-sticky-note"></i></span>` : '';
                 galleryDiv.innerHTML = `
                     <a href="${escHtml(safeUrl(item.galleryUrl))}" class="cover"${settings.openInNewTab ? ' target="_blank" rel="noopener noreferrer" data-nf-new-tab="1"' : ''} style="padding:0 0 145.6% 0; position: relative; display: block;">
                         <img class="lazyload"
@@ -3617,6 +3849,7 @@
                              data-src="${escHtml(safeUrl(item.coverUrl))}"
                              loading="lazy"
                              style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover;" />
+                        ${noteBadge}
                         <div class="caption">${escHtml(item.title)}</div>
                     </a>
                     <div class="nf-q-card-controls">${pinBtn}${moveControls}</div>
@@ -6543,6 +6776,55 @@
             btnContainer.appendChild(qBtn);
         }
 
+        let noteWrap = document.getElementById('nf-gallery-note');
+        if (!noteWrap || noteWrap.dataset.gid !== galleryId || !noteWrap.isConnected) {
+            noteWrap?.remove();
+            noteWrap = document.createElement('div');
+            noteWrap.id = 'nf-gallery-note';
+            noteWrap.className = 'nf-gallery-note';
+            noteWrap.dataset.gid = galleryId;
+            noteWrap.innerHTML = `
+                <div class="nf-gallery-note-head">
+                    <span><i class="fa fa-sticky-note"></i> Private Note</span>
+                    <span class="nf-gallery-note-status" aria-live="polite"></span>
+                </div>
+                <textarea class="nf-gallery-note-input" rows="2" maxlength="500" placeholder="Add a local note for this gallery..."></textarea>
+                <div class="nf-gallery-note-actions">
+                    <button type="button" class="nf-btn nf-gallery-note-save"><i class="fa fa-save"></i> Save Note</button>
+                    <button type="button" class="nf-btn nf-gallery-note-clear">Clear</button>
+                </div>
+            `;
+            btnContainer.insertAdjacentElement('afterend', noteWrap);
+            const noteInput = noteWrap.querySelector('.nf-gallery-note-input');
+            const noteStatus = noteWrap.querySelector('.nf-gallery-note-status');
+            const noteSave = noteWrap.querySelector('.nf-gallery-note-save');
+            const noteClear = noteWrap.querySelector('.nf-gallery-note-clear');
+            const syncNoteStatus = (msg = '') => { if (noteStatus) noteStatus.textContent = msg; };
+            if (noteInput) {
+                noteInput.value = getGalleryNote(galleryId);
+                noteInput.addEventListener('input', () => syncNoteStatus('Unsaved'));
+            }
+            if (noteSave) {
+                noteSave.onclick = () => {
+                    setGalleryNote(galleryId, noteInput?.value || '');
+                    if (noteInput) noteInput.value = getGalleryNote(galleryId);
+                    syncNoteStatus(getGalleryNote(galleryId) ? 'Saved locally' : 'Cleared');
+                    showToast(getGalleryNote(galleryId) ? 'Note saved' : 'Note cleared');
+                };
+            }
+            if (noteClear) {
+                noteClear.onclick = () => {
+                    if (noteInput) noteInput.value = '';
+                    setGalleryNote(galleryId, '');
+                    syncNoteStatus('Cleared');
+                    showToast('Note cleared');
+                };
+            }
+        } else {
+            const noteInput = noteWrap.querySelector('.nf-gallery-note-input');
+            if (noteInput && document.activeElement !== noteInput) noteInput.value = getGalleryNote(galleryId);
+        }
+
         if (!settings.enableTagSelect || document.querySelector('.btn-tag-selector')) return;
         if (!getGalleryTagsRoot()) return;
 
@@ -7682,20 +7964,52 @@
             ? `${new Date(`${mostActive[0]}T00:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} · ${mostActive[1].size}`
             : '—';
 
+        const todayKey = dayKey(Date.now());
+        const activeToday = activityByDay.get(todayKey)?.size || 0;
+        const last7Keys = [];
+        for (let i = 0; i < 7; i++) {
+            const d = new Date();
+            d.setHours(0, 0, 0, 0);
+            d.setDate(d.getDate() - i);
+            last7Keys.push(dayKey(d.getTime()));
+        }
+        const active7dSet = new Set();
+        last7Keys.forEach(k => { const s = activityByDay.get(k); if (s) s.forEach(id => active7dSet.add(id)); });
+        const active7d = active7dSet.size;
+        const weekAgo = Date.now() - 7 * 86400000;
+        let completed7d = 0;
+        Object.entries(readProgressMap).forEach(([id, prog]) => {
+            if (!prog || typeof prog.page !== 'number' || prog.page < 1) return;
+            const total = Number(prog.total) || getCachedPageCount(id) || 0;
+            if (total > 0 && prog.page >= total && Number(prog.ts) >= weekAgo) completed7d++;
+        });
+        const dailyGoal = Math.max(0, parseInt(settings.readingDailyGoal, 10) || 0);
+        const weeklyGoal = Math.max(0, parseInt(settings.readingWeeklyGoal, 10) || 0);
+
         const fmtNum = (n) => Number(n || 0).toLocaleString();
+        const lastExportAt = Number(backupMeta?.lastExportAt) || 0;
+        const daysSinceExport = lastExportAt ? Math.floor((Date.now() - lastExportAt) / 86400000) : null;
+        const lastExportLabel = !lastExportAt
+            ? 'Never'
+            : daysSinceExport <= 0 ? 'Today'
+            : daysSinceExport === 1 ? '1 day ago'
+            : `${fmtNum(daysSinceExport)} days ago`;
         const hero = [
             { icon: 'fa-book-open', label: 'In Progress', value: fmtNum(inProgress), sub: 'Galleries being read' },
             { icon: 'fa-check-circle', label: 'Completed', value: fmtNum(completed), sub: 'Finished to last page' },
             { icon: 'fa-file-alt', label: 'Pages Reached', value: fmtNum(pagesReached), sub: 'Local reading progress' },
             { icon: 'fa-fire', label: 'Streak', value: `${fmtNum(streak)}d`, sub: streak === 1 ? '1 day active' : `${fmtNum(streak)} days active` }
         ];
+        const noteCount = Object.values(galleryNotesMap).filter(v => v && typeof v.note === 'string' && v.note.trim()).length;
         const details = [
             { icon: 'fa-heart', label: 'Favorites', value: fmtNum(favCache.size) },
             { icon: 'fa-clock', label: 'Queue', value: fmtNum(readingQueue.length) },
             { icon: 'fa-search', label: 'Saved Searches', value: fmtNum(savedCount) },
             { icon: 'fa-history', label: 'Recently Viewed', value: fmtNum(readHistoryList.length) },
+            { icon: 'fa-sticky-note', label: 'Gallery Notes', value: fmtNum(noteCount) },
             { icon: 'fa-calendar-day', label: 'Most Active Day', value: escHtml(mostActiveLabel) },
             { icon: 'fa-calendar-alt', label: 'Active Days', value: fmtNum(activityByDay.size) },
+            { icon: 'fa-download', label: 'Last Export', value: escHtml(lastExportLabel) },
             { icon: 'fa-database', label: 'Cached Metadata', value: fmtNum(metaIds.size) },
             { icon: 'fa-book', label: 'Known Page Counts', value: fmtNum(knownTotals) },
             { icon: 'fa-hdd', label: 'Persistent Page Counts', value: fmtNum(Object.keys(pageCountCache).length) },
@@ -7720,6 +8034,31 @@
                                 <div class="nf-stat-sub">${escHtml(item.sub)}</div>
                             </div>`).join('')}
                     </div>
+                    <div class="nf-stats-goals">
+                        <div class="nf-stats-goals-head">
+                            <span><i class="fa fa-bullseye"></i> Reading Sessions</span>
+                            <span class="nf-stats-goals-sub">Local activity from progress & history</span>
+                        </div>
+                        <div class="nf-stats-goals-cards">
+                            <div class="nf-stat-card nf-goal-card">
+                                <div class="nf-stat-top"><span class="nf-stat-label">Active Today</span><span class="nf-stat-icon"><i class="fa fa-sun"></i></span></div>
+                                <div class="nf-stat-value" style="font-size:20px">${fmtNum(activeToday)}</div>
+                                <div class="nf-stat-sub">Galleries opened/read today</div>
+                                ${dailyGoal > 0 ? `<div class="nf-goal-bar"><div class="nf-goal-fill" style="width:${Math.min(100, (activeToday / dailyGoal) * 100)}%"></div></div><div class="nf-goal-meta">${fmtNum(Math.min(activeToday, dailyGoal))}/${fmtNum(dailyGoal)} daily goal</div>` : ''}
+                            </div>
+                            <div class="nf-stat-card nf-goal-card">
+                                <div class="nf-stat-top"><span class="nf-stat-label">Active 7 Days</span><span class="nf-stat-icon"><i class="fa fa-calendar-week"></i></span></div>
+                                <div class="nf-stat-value" style="font-size:20px">${fmtNum(active7d)}</div>
+                                <div class="nf-stat-sub">${fmtNum(completed7d)} completed in 7 days</div>
+                                ${weeklyGoal > 0 ? `<div class="nf-goal-bar"><div class="nf-goal-fill" style="width:${Math.min(100, (active7d / weeklyGoal) * 100)}%"></div></div><div class="nf-goal-meta">${fmtNum(Math.min(active7d, weeklyGoal))}/${fmtNum(weeklyGoal)} weekly goal</div>` : ''}
+                            </div>
+                        </div>
+                        <div class="nf-goal-controls">
+                            <label class="nf-goal-control"><span>Daily goal</span><input type="number" min="0" max="200" step="1" inputmode="numeric" class="nf-goal-input" data-goal-key="readingDailyGoal" value="${dailyGoal}" aria-label="Daily gallery goal"></label>
+                            <label class="nf-goal-control"><span>Weekly goal</span><input type="number" min="0" max="200" step="1" inputmode="numeric" class="nf-goal-input" data-goal-key="readingWeeklyGoal" value="${weeklyGoal}" aria-label="Weekly gallery goal"></label>
+                            <span class="nf-goal-hint">0 = hide goal bar</span>
+                        </div>
+                    </div>
                     <div class="nf-stats-grid">
                         ${details.map(item => `
                             <div class="nf-stat-card">
@@ -7732,6 +8071,11 @@
                     </div>
                     <p class="nf-stats-note">
                         Everything is stored locally in this browser. Use Export to keep a backup before clearing site data.
+                        ${(!lastExportAt && (readingQueue.length || favCache.size || readHistoryList.length || noteCount))
+                            ? '<br><span style="color:#f0c75e"><i class="fa fa-exclamation-triangle"></i> No backup export found yet.</span>'
+                            : (daysSinceExport != null && daysSinceExport >= 30)
+                                ? `<br><span style="color:#f0c75e"><i class="fa fa-clock"></i> Last export was ${escHtml(lastExportLabel)}. Consider exporting a fresh backup.</span>`
+                                : ''}
                     </p>
                 </div>
                 <div class="nf-modal-footer" style="justify-content:end">
@@ -7760,6 +8104,20 @@
         overlay.querySelector('.nf-modal-close').onclick = close;
         overlay.querySelector('[data-close]').onclick = close;
         overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(); });
+        overlay.querySelectorAll('.nf-goal-input').forEach(input => {
+            input.addEventListener('change', () => {
+                const key = input.dataset.goalKey;
+                if (!key || !(key in DEFAULT_SETTINGS)) return;
+                const lim = NUM_LIMITS[key] || [0, 200, 1];
+                let val = parseInt(input.value, 10);
+                if (!Number.isFinite(val)) val = 0;
+                val = Math.min(lim[1], Math.max(lim[0], val));
+                if (settings[key] === val) return;
+                settings[key] = val;
+                saveSettings();
+                openDataSummaryModal();
+            });
+        });
         attachSheetSwipeDismiss(overlay.querySelector('.nf-modal'), () => overlay.querySelector('.nf-modal-body'), close);
         overlay.querySelector('.nf-modal').focus({ preventScroll: true });
     }
@@ -7767,8 +8125,10 @@
     function exportData() {
         flushQueue();
         flushPageCountCache();
+        backupMeta.lastExportAt = Date.now();
+        saveBackupMeta();
         const data = {
-            version: 21,
+            version: 22,
             settings: { ...settings },
             queue: readingQueue,
             queueSort: localStorage.getItem('nhentai_queue_sort') || 'newest',
@@ -7776,7 +8136,9 @@
             favorites: readList('nhentai_flow_favs'),
             readProgress: readJSON(READ_PROGRESS_KEY, {}),
             readHistory: readList(READ_HISTORY_KEY),
-            pageCounts: pageCountCache
+            pageCounts: pageCountCache,
+            galleryNotes: readJSON(GALLERY_NOTES_KEY, {}),
+            backupMeta: { lastExportAt: backupMeta.lastExportAt }
         };
 
         const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -7804,7 +8166,7 @@
 
         function validate(data) {
             if (!isObject(data)) throw new Error('The file must contain a JSON object.');
-            if (!['settings', 'queue', 'queueSort', 'savedSearches', 'favorites', 'readProgress', 'readHistory', 'pageCounts'].some(key => has(data, key))) {
+            if (!['settings', 'queue', 'queueSort', 'savedSearches', 'favorites', 'readProgress', 'readHistory', 'pageCounts', 'galleryNotes', 'backupMeta'].some(key => has(data, key))) {
                 throw new Error('No backup categories were found.');
             }
 
@@ -7877,6 +8239,23 @@
                     }
                 }
             }
+
+            if (has(data, 'galleryNotes')) {
+                if (!isObject(data.galleryNotes)) throw new Error('Invalid gallery notes.');
+                for (const [key, value] of Object.entries(data.galleryNotes)) {
+                    if (!/^[1-9]\d*$/.test(String(key))) throw new Error('Invalid gallery notes.');
+                    const note = (typeof value === 'string') ? value : (isObject(value) && typeof value.note === 'string' ? value.note : null);
+                    if (note === null || note.length > 2000) throw new Error('Invalid gallery notes.');
+                    if (isObject(value) && has(value, 'ts') && !Number.isFinite(value.ts)) throw new Error('Invalid gallery notes.');
+                }
+            }
+
+            if (has(data, 'backupMeta')) {
+                if (!isObject(data.backupMeta)) throw new Error('Invalid backup metadata.');
+                if (has(data.backupMeta, 'lastExportAt') && !Number.isFinite(data.backupMeta.lastExportAt)) {
+                    throw new Error('Invalid backup metadata.');
+                }
+            }
         }
 
         function chooseMode() {
@@ -7891,8 +8270,8 @@
                         <h2 id="nf-import-title">Import backup</h2>
                     </div>
                     <div class="nf-modal-body">
-                        <p><strong>Merge:</strong> keeps current queue items and adds new ones without duplicate IDs. Imported searches, including separators and duplicates, are appended to the end. Current settings, favorites, reading progress, history, and page counts are preserved and combined.</p>
-                        <p><strong>Replace:</strong> overwrites your current queue, saved searches, settings, favorites, reading progress, history, and page counts with the backup.</p>
+                        <p><strong>Merge:</strong> keeps current queue items and adds new ones without duplicate IDs. Imported searches, including separators and duplicates, are appended to the end. Current settings, favorites, reading progress, history, page counts, notes, and backup metadata are preserved and combined.</p>
+                        <p><strong>Replace:</strong> overwrites your current queue, saved searches, settings, favorites, reading progress, history, page counts, notes, and backup metadata with the backup.</p>
                         <p><strong>Note:</strong> Merging the same file again will duplicate the imported block of saved searches.</p>
                     </div>
                     <div class="nf-modal-footer" style="justify-content:end">
@@ -8063,6 +8442,32 @@
                 }
                 const entries = Object.entries(base).slice(-PAGE_COUNT_CACHE_MAX);
                 updates.set(PAGE_COUNT_CACHE_KEY, Object.fromEntries(entries));
+            }
+
+            if (has(data, 'galleryNotes') && isObject(data.galleryNotes)) {
+                const base = merge ? { ...galleryNotesMap } : {};
+                for (const [key, value] of Object.entries(data.galleryNotes)) {
+                    if (!/^[1-9]\d*$/.test(String(key))) continue;
+                    const note = typeof value === 'string' ? value : (isObject(value) ? value.note : '');
+                    const ts = isObject(value) && Number.isFinite(value.ts) ? value.ts : Date.now();
+                    const clean = String(note || '').slice(0, 500).trim();
+                    if (!clean) continue;
+                    const prev = base[key];
+                    if (!prev || ts >= (Number(prev.ts) || 0)) base[key] = { note: clean, ts };
+                }
+                const entries = Object.entries(base)
+                    .filter(([, v]) => v && typeof v.note === 'string' && v.note.trim())
+                    .sort((a, b) => (b[1]?.ts || 0) - (a[1]?.ts || 0))
+                    .slice(0, GALLERY_NOTES_MAX);
+                updates.set(GALLERY_NOTES_KEY, Object.fromEntries(entries));
+            }
+
+            if (has(data, 'backupMeta') && isObject(data.backupMeta)) {
+                const base = merge ? { ...backupMeta } : {};
+                if (Number.isFinite(data.backupMeta.lastExportAt)) {
+                    base.lastExportAt = Math.max(Number(base.lastExportAt) || 0, Number(data.backupMeta.lastExportAt));
+                }
+                updates.set(BACKUP_META_KEY, base);
             }
 
             const previous = new Map();
