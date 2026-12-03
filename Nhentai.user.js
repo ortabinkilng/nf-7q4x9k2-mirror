@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NHentai Flow
 // @namespace    NEnhanced
-// @version      2.0.1-mobile-v49
+// @version      2.0.1-mobile-v50
 // @description  Flip through gallery pages directly on a card, save galleries to your reading queue, scroll to the next results page, and more. Optimized & mobile-friendly build.
 // @author       ortabinkilng
 // @downloadURL  https://raw.githubusercontent.com/ortabinkilng/nf-7q4x9k2-mirror/main/Nhentai.user.js
@@ -1122,6 +1122,25 @@
         }
     }
 
+    function setInputValue(input, value) {
+        if (!input) return;
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+        if (setter) setter.call(input, value);
+        else input.value = value;
+        input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+    }
+
+    function openUrlInNewTab(url, active = true) {
+        const abs = safeUrl(url);
+        if (!abs) return;
+        if (typeof GM_openInTab !== 'undefined') {
+            GM_openInTab(abs, { active, insert: true });
+        } else {
+            window.open(abs, '_blank', 'noopener,noreferrer');
+        }
+    }
+
     function flashButton(btn, html, ms = 1500) {
         if (!btn) return;
         const original = btn.innerHTML;
@@ -1167,12 +1186,14 @@
             if (e.cancelable) e.preventDefault();
             return;
         }
-        const scrollable = target.closest('.nf-modal-body, .nh-context-menu.is-sheet, .nh-cm-submenu, #image-container');
+        const scrollable = target.closest('.nf-modal-body, .nh-context-menu.is-sheet, .nh-cm-submenu, .queue-list, .nf-q-status-row, #image-container');
         if (!scrollable) {
             if (e.cancelable) e.preventDefault();
             return;
         }
-        if (scrollable.scrollHeight <= scrollable.clientHeight + 1 && scrollable.id !== 'image-container') {
+        const canScrollY = scrollable.scrollHeight > scrollable.clientHeight + 1;
+        const canScrollX = scrollable.scrollWidth > scrollable.clientWidth + 1;
+        if (!canScrollY && !canScrollX && scrollable.id !== 'image-container') {
             if (e.cancelable) e.preventDefault();
         }
     }
@@ -1197,7 +1218,11 @@
             document.body.classList.remove('nf-scroll-locked');
             document.body.style.top = savedBodyTop;
             savedBodyTop = '';
-            window.scrollTo(0, lockedScrollY);
+            try {
+                window.scrollTo({ top: lockedScrollY, behavior: 'instant' });
+            } catch (_) {
+                window.scrollTo(0, lockedScrollY);
+            }
         }
     }
 
@@ -2889,13 +2914,33 @@
                 </div>
             `;
             document.body.appendChild(overlay);
+            const onHistKey = (e) => {
+                if (e.key === 'Escape' && overlay.classList.contains('active')) {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    closeHist();
+                }
+            };
             const closeHist = () => {
                 overlay.classList.remove('active');
+                document.removeEventListener('keydown', onHistKey, true);
                 setBodyScrollLock('history-modal', false);
+            };
+            overlay._nfOpenHist = () => {
+                overlay.classList.add('active');
+                document.addEventListener('keydown', onHistKey, true);
+                setBodyScrollLock('history-modal', true);
+                overlay.querySelector('.nf-modal')?.focus({ preventScroll: true });
             };
             overlay.querySelector('.nf-modal-close').onclick = closeHist;
             overlay.querySelector('#nf-hist-close').onclick = closeHist;
             overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) closeHist(); });
+            overlay.querySelector('#nf-hist-body').addEventListener('click', (e) => {
+                const mainLink = e.target.closest('.nf-hist-main');
+                if (mainLink && !settings.openInNewTab && !e.ctrlKey && !e.metaKey && e.button === 0) {
+                    closeHist();
+                }
+            });
             overlay.querySelector('#nf-hist-clear').onclick = () => {
                 if (confirm('Clear your recently viewed reading history?')) {
                     readHistoryList = [];
@@ -2954,8 +2999,7 @@
         };
 
         renderHistoryBody();
-        overlay.classList.add('active');
-        setBodyScrollLock('history-modal', true);
+        overlay._nfOpenHist();
     }
 
     function updateQueueWidget() {
@@ -3116,7 +3160,7 @@
                 <ul class="queue-list"></ul>
                 <div class="queue-dock-pagination" style="display: none;"></div>
             </div>
-            <div class="queue-toggle-btn" title="Toggle Queue">
+            <div class="queue-toggle-btn" title="Toggle Queue" role="button" aria-label="Toggle Reading Queue">
                 <i class="fa fa-clock"></i>
                 <div class="queue-count">0</div>
             </div>
@@ -3173,14 +3217,8 @@
             copyIdsBtn.onclick = async () => {
                 if (!readingQueue.length) return;
                 const text = readingQueue.map(i => i.id).join(', ');
-                try {
-                    await navigator.clipboard.writeText(text);
-                    const orig = copyIdsBtn.innerHTML;
-                    copyIdsBtn.innerHTML = '<i class="fa fa-check"></i> Copied';
-                    setTimeout(() => { copyIdsBtn.innerHTML = orig; }, 1500);
-                } catch {
-                    window.prompt('Queued IDs:', text);
-                }
+                await copyToClipboard(text);
+                flashButton(copyIdsBtn, '<i class="fa fa-check"></i> Copied');
             };
         }
 
@@ -3352,6 +3390,11 @@
         };
         dockBackdrop.onclick = closeSheet;
         attachSheetSwipeDismiss(panel, () => panel.querySelector('.queue-list'), closeSheet);
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && panel.classList.contains('is-visible') && !document.querySelector('.nf-modal-overlay.active')) {
+                closeSheet();
+            }
+        });
 
         toggle.onclick = () => {
             if (panel.classList.contains('is-visible')) {
@@ -3726,13 +3769,8 @@
             copyAllBtn.title = 'Copy all queued gallery IDs to clipboard';
             copyAllBtn.onclick = async () => {
                 const text = readingQueue.map(i => i.id).join(', ');
-                try {
-                    await navigator.clipboard.writeText(text);
-                    copyAllBtn.textContent = 'Copied!';
-                    setTimeout(() => { copyAllBtn.textContent = 'Copy IDs'; }, 1500);
-                } catch {
-                    window.prompt('Queued IDs:', text);
-                }
+                await copyToClipboard(text);
+                flashButton(copyAllBtn, 'Copied!');
             };
             rightGroup.appendChild(copyAllBtn);
 
@@ -4019,8 +4057,22 @@
             readProgressMap = (fresh && typeof fresh === 'object' && !Array.isArray(fresh)) ? fresh : {};
             updateAllMarkers();
             updateQueueWidget();
+            initContinueShelf();
+            if (/^\/g\/\d+\/?$/.test(window.location.pathname)) initGalleryPageFeatures();
         } else if (e.key === READ_HISTORY_KEY) {
             readHistoryList = readList(READ_HISTORY_KEY);
+        } else if (e.key === GALLERY_NOTES_KEY) {
+            const freshNotes = readJSON(GALLERY_NOTES_KEY, {});
+            galleryNotesMap = (freshNotes && typeof freshNotes === 'object' && !Array.isArray(freshNotes)) ? freshNotes : {};
+            updateQueueWidget();
+            if (/^\/g\/\d+\/?$/.test(window.location.pathname)) initGalleryPageFeatures();
+        } else if (e.key === PAGE_COUNT_CACHE_KEY) {
+            const freshCounts = readJSON(PAGE_COUNT_CACHE_KEY, {});
+            pageCountCache = (freshCounts && typeof freshCounts === 'object' && !Array.isArray(freshCounts)) ? freshCounts : {};
+            updateAllMarkers();
+        } else if (e.key === BACKUP_META_KEY) {
+            const freshMeta = readJSON(BACKUP_META_KEY, {});
+            backupMeta = (freshMeta && typeof freshMeta === 'object' && !Array.isArray(freshMeta)) ? freshMeta : {};
         } else if (e.key === RL_COOLDOWN_KEY) cachedCooldownUntil = Number(e.newValue) || 0;
         else if (e.key && e.key.startsWith('nhentai_flow_rl_')) rlStampCache.delete(e.key);
         else if (e.key && /access[_-]?token/i.test(e.key)) tokenCacheTs = 0;
@@ -6429,6 +6481,8 @@
     function cbCreate() {
         const btn = document.createElement('div');
         btn.className = 'comments-scroll-btn';
+        btn.setAttribute('role', 'button');
+        btn.setAttribute('aria-label', 'Jump to comments or top');
         btn.innerHTML = `
             <i class="fa fa-comments btn-icon"></i>
             <div class="comments-count" style="display: none;">0</div>
@@ -6565,13 +6619,7 @@
         const { count, query } = getTagSelectQuery();
 
         if (!isTagSelectionMode) {
-            const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-            getAllSearchInputs().forEach(input => {
-                if (valueSetter) valueSetter.call(input, query);
-                else input.value = query;
-                input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-                input.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-            });
+            getAllSearchInputs().forEach(input => setInputValue(input, query));
         }
 
         const searchBtn = document.querySelector('.btn-tag-search');
@@ -7305,10 +7353,9 @@
                     const hasSame = new RegExp(`(^|\\s)${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=\\s|$)`).test(val);
                     val = val.replace(/(^|\s)pages:[<>]?\d+(?:\.\.\d+)?(?=\s|$)/g, ' ').replace(/\s{2,}/g, ' ').trim();
                     if (!hasSame) val = val ? `${val} ${token}` : token;
-                    input.value = val;
+                    setInputValue(input, val);
                     input.focus();
                     renderBar();
-                    input.dispatchEvent(new Event('input', { bubbles: true }));
                     return;
                 }
 
@@ -7330,10 +7377,9 @@
                         currentVal = currentVal ? currentVal + ' ' + queryToAdd : queryToAdd;
                     }
 
-                    input.value = currentVal;
+                    setInputValue(input, currentVal);
                     input.focus();
                     renderBar();
-                    input.dispatchEvent(new Event('input', { bubbles: true }));
                     return;
                 }
 
@@ -7655,11 +7701,7 @@
 
             menuElement.querySelector('#cm-read-now').onclick = () => {
                 if (settings.openInNewTab) {
-                    if (typeof GM_openInTab !== 'undefined') {
-                        GM_openInTab(readUrl, { active: true, insert: true });
-                    } else {
-                        window.open(readUrl, '_blank', 'noopener,noreferrer');
-                    }
+                    openUrlInNewTab(readUrl, true);
                 } else {
                     window.location.href = readUrl;
                 }
@@ -7667,11 +7709,7 @@
             };
 
             menuElement.querySelector('#cm-new-tab').onclick = () => {
-                if (typeof GM_openInTab !== 'undefined') {
-                    GM_openInTab(currentTargetUrl, { active: false, insert: true });
-                } else {
-                    window.open(currentTargetUrl, '_blank');
-                }
+                openUrlInNewTab(currentTargetUrl, false);
                 closeMenu();
             };
 
@@ -7704,11 +7742,7 @@
                     e.stopPropagation();
                     if (!text) return;
                     closeMenu();
-                    try {
-                        await navigator.clipboard.writeText(text);
-                    } catch {
-                        window.prompt('Copy manually:', text);
-                    }
+                    await copyToClipboard(text);
                 };
             });
 
@@ -8123,6 +8157,7 @@
                 if (settings[key] === val) return;
                 settings[key] = val;
                 saveSettings();
+                close();
                 openDataSummaryModal();
             });
         });
@@ -8236,6 +8271,31 @@
             if (has(data, 'favorites')) {
                 if (!Array.isArray(data.favorites) || !data.favorites.every(id => /^[1-9]\d*$/.test(String(id)))) {
                     throw new Error('Invalid favorites.');
+                }
+            }
+
+            if (has(data, 'readProgress')) {
+                if (!isObject(data.readProgress)) throw new Error('Invalid reading progress.');
+                for (const [key, value] of Object.entries(data.readProgress)) {
+                    if (!/^[1-9]\d*$/.test(String(key)) || !isObject(value) || typeof value.page !== 'number' || !Number.isFinite(value.page) || value.page < 1) {
+                        throw new Error('Invalid reading progress.');
+                    }
+                    if (has(value, 'total') && (!Number.isFinite(value.total) || value.total < 0)) {
+                        throw new Error('Invalid reading progress.');
+                    }
+                    if (has(value, 'ts') && !Number.isFinite(value.ts)) {
+                        throw new Error('Invalid reading progress.');
+                    }
+                }
+            }
+
+            if (has(data, 'readHistory')) {
+                if (!Array.isArray(data.readHistory) || !data.readHistory.every(item =>
+                    isObject(item) &&
+                    ['string', 'number'].includes(typeof item.id) &&
+                    /^[1-9]\d*$/.test(String(item.id))
+                )) {
+                    throw new Error('Invalid reading history.');
                 }
             }
 
@@ -8986,10 +9046,12 @@
         blMetaQueuedIds.clear();
         setBodyScrollLock('queue-sheet', false);
         setBodyScrollLock('action-sheet', false);
+        setBodyScrollLock('history-modal', false);
         document.querySelectorAll('.queue-panel, .nf-dock-backdrop, .nh-context-menu, .nh-cm-backdrop').forEach(el => {
             el.classList.remove('is-visible', 'is-sheet');
             if (el.style) { el.style.transform = ''; el.style.transition = ''; }
         });
+        document.getElementById('nf-history-modal')?.classList.remove('active');
         document.querySelector('.queue-toggle-btn')?.classList.remove('active');
         document.body.classList.remove('nf-queue-sheet-open', 'nf-sheet-open', 'nf-end-prompt-open');
         hoveredGallery = null;
@@ -9156,7 +9218,7 @@
                 const needNextQueue = settings.enableQueue && readingQueue.length > 0 && !document.querySelector('.btn-next-queue');
                 const needCopyLink = !document.querySelector('.btn-copy-page-link');
                 const needJump = !document.querySelector('.nf-reader-jump');
-                const needRandomFav = favCache.size > 0 && !document.querySelector('.btn-random-fav');
+                const needRandomFav = !!document.querySelector(SEL.favoritesLink) && !document.querySelector('.btn-random-fav');
                 if (readerDirty || needRandomFav || needNextQueue || needCopyLink || needJump || (ic && !ic.dataset.readerInit)) initReaderMode();
             } else if (/^\/g\/\d+\/?$/.test(window.location.pathname) && getGalleryButtonsContainer()) {
                 const gid = window.location.pathname.match(/^\/g\/(\d+)/)?.[1];
@@ -9327,7 +9389,7 @@
                 if (now - lastArrowNav < 180) return;
                 lastArrowNav = now;
                 update(hoveredGallery, e.key === 'ArrowRight' ? 1 : -1);
-            } else if (e.key === 'q') {
+            } else if (e.key === 'q' || e.key === 'Q') {
                 if (!settings.enableQueue) return;
                 const btn = hoveredGallery.querySelector('.queue-trigger');
                 if (btn) btn.click();
@@ -9415,7 +9477,7 @@
             if (moveCardBtn) {
                 stopEvent(e);
                 const dir = parseInt(moveCardBtn.dataset.moveDir, 10);
-                if (moveQueueItemBy(moveCardBtn.dataset.moveGid, dir)) renderQueuePage();
+                moveQueueItemBy(moveCardBtn.dataset.moveGid, dir);
                 return;
             }
 
@@ -9431,11 +9493,7 @@
                 const targetUrl = resumeBadgeEl.dataset.resumeUrl || resumeBadgeEl.getAttribute('href');
                 if (targetUrl) {
                     stopEvent(e);
-                    if (typeof GM_openInTab !== 'undefined') {
-                        GM_openInTab(targetUrl, { active: true, insert: true });
-                    } else {
-                        window.open(targetUrl, '_blank', 'noopener,noreferrer');
-                    }
+                    openUrlInNewTab(targetUrl, true);
                     return;
                 }
             }
@@ -9490,11 +9548,7 @@
                             if (tagUrl) {
                                 stopEvent(e);
                                 if (settings.openInNewTab || e.ctrlKey || e.metaKey || e.button === 1) {
-                                    if (typeof GM_openInTab !== 'undefined') {
-                                        GM_openInTab(tagUrl, { active: true, insert: true });
-                                    } else {
-                                        window.open(tagUrl, '_blank', 'noopener,noreferrer');
-                                    }
+                                    openUrlInNewTab(tagUrl, true);
                                 } else {
                                     window.location.href = tagUrl;
                                 }
@@ -9525,7 +9579,7 @@
                 const match = window.location.pathname.match(/\/g\/(\d+)/);
                 const gid = queueAddBtn.dataset.gid || (match ? match[1] : null);
                 if (gid) {
-                    const title = document.querySelector(SEL.galleryTitle)?.textContent || `#${gid}`;
+                    const title = document.querySelector(SEL.galleryTitle)?.textContent?.trim() || `#${gid}`;
                     const coverImg = document.querySelector(SEL.bigCover);
                     const coverUrl = coverImg ? (coverImg.dataset.src || coverImg.src) : '';
                     toggleQueueItem(gid, title, coverUrl, window.location.href);
