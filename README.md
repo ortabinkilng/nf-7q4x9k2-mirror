@@ -13,7 +13,7 @@ A mobile-first userscript for nhentai that adds queueing, reading progress, filt
 
    Or install/update from the raw script URL:
 
-   https://raw.githubusercontent.com/ortabinkilng/nf-7q4x9k2-mirror/main/Nhentai.user.js
+   https://raw.githubusercontent.com/ortabinkilng/nh-flow-mobile/main/Nhentai.user.js
 
 3. Open nhentai and tap the **Flow** button/menu item to access settings.
 
@@ -81,8 +81,8 @@ Use **Flow Settings → Data**:
 ## Links
 
 - Greasy Fork: https://greasyfork.org/en/scripts/608908-nhentai-flow
-- GitHub: https://github.com/ortabinkilng/nf-7q4x9k2-mirror
-- Raw install/update: https://raw.githubusercontent.com/ortabinkilng/nf-7q4x9k2-mirror/main/Nhentai.user.js
+- GitHub: https://github.com/ortabinkilng/nh-flow-mobile
+- Raw install/update: https://raw.githubusercontent.com/ortabinkilng/nh-flow-mobile/main/Nhentai.user.js
 
 ## License
 
