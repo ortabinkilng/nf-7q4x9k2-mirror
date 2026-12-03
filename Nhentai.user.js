@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NHentai Flow
 // @namespace    NEnhanced
-// @version      2.0.1-mobile-v50
+// @version      2.0.1-mobile-v51
 // @description  Flip through gallery pages directly on a card, save galleries to your reading queue, scroll to the next results page, and more. Optimized & mobile-friendly build.
 // @author       ortabinkilng
 // @downloadURL  https://raw.githubusercontent.com/ortabinkilng/nf-7q4x9k2-mirror/main/Nhentai.user.js
@@ -55,7 +55,8 @@
         enableReadHistory: true,
         enableContinueShelf: true,
         readingDailyGoal: 0,
-        readingWeeklyGoal: 0
+        readingWeeklyGoal: 0,
+        debugLogs: false
     };
 
     const NUM_LIMITS = {
@@ -111,10 +112,28 @@
 
     let settings = loadSettings(readJSON('nhentai_flow_settings', {}));
 
+    let _lastStorageErrorToast = 0;
+    let nfLastError = '';
+    function nfCaptureError(msg) {
+        nfLastError = String(msg || 'Unknown error').slice(0, 300);
+    }
+    window.addEventListener('error', (e) => nfCaptureError(e?.error?.message || e?.message), true);
+    window.addEventListener('unhandledrejection', (e) => nfCaptureError(e?.reason?.message || e?.reason), true);
+    function nfDebug(message, ...args) {
+        if (settings?.debugLogs) console.debug('[NHentai Flow]', message, ...args);
+    }
+    function reportStorageError(action, err) {
+        const now = Date.now();
+        if (now - _lastStorageErrorToast < 15000) return;
+        _lastStorageErrorToast = now;
+        console.warn('[NHentai Flow] Storage write failed:', action, err);
+        if (typeof showToast === 'function') showToast('Storage full or unavailable — some data may not save');
+    }
+
     function saveSettings() {
         try {
             localStorage.setItem('nhentai_flow_settings', JSON.stringify(settings));
-        } catch (e) {}
+        } catch (e) { reportStorageError('settings', e); }
         applySettings();
     }
 
@@ -150,7 +169,7 @@
                 readProgressMap = Object.fromEntries(entries.slice(0, READ_PROGRESS_MAX));
             }
             localStorage.setItem(READ_PROGRESS_KEY, JSON.stringify(readProgressMap));
-        } catch (e) {}
+        } catch (e) { reportStorageError('read progress', e); }
     }
 
     function saveReadHistoryList() {
@@ -159,7 +178,7 @@
                 readHistoryList = readHistoryList.slice(0, READ_HISTORY_MAX);
             }
             localStorage.setItem(READ_HISTORY_KEY, JSON.stringify(readHistoryList));
-        } catch (e) {}
+        } catch (e) { reportStorageError('read history', e); }
     }
 
     function saveGalleryNotesMap() {
@@ -170,7 +189,7 @@
                 .slice(0, GALLERY_NOTES_MAX);
             galleryNotesMap = Object.fromEntries(entries);
             localStorage.setItem(GALLERY_NOTES_KEY, JSON.stringify(galleryNotesMap));
-        } catch (e) {}
+        } catch (e) { reportStorageError('gallery notes', e); }
     }
 
     function getGalleryNote(id) {
@@ -194,7 +213,7 @@
     }
 
     function saveBackupMeta() {
-        try { localStorage.setItem(BACKUP_META_KEY, JSON.stringify(backupMeta)); } catch (e) {}
+        try { localStorage.setItem(BACKUP_META_KEY, JSON.stringify(backupMeta)); } catch (e) { reportStorageError('backup metadata', e); }
     }
 
     function recordReadHistory(id, page = 1, total = 0, title = '', coverUrl = '') {
@@ -530,7 +549,7 @@
         try {
             localStorage.setItem(PAGE_COUNT_CACHE_KEY, JSON.stringify(pageCountCache));
             pageCountDirty = false;
-        } catch (e) {}
+        } catch (e) { reportStorageError('page counts', e); }
     }
 
     function getCachedPageCount(id) {
@@ -795,7 +814,7 @@
             <div class="nf-grid-filter-input-wrap">
                 <i class="fa fa-filter"></i>
                 <input type="text" class="nf-grid-filter-input" placeholder="Quick-filter loaded cards (title, ID, cached tag)..." value="${escHtml(gridFilterState.keyword)}" autocomplete="off">
-                <button type="button" class="nf-grid-filter-clear" title="Clear filter"><i class="fa fa-times"></i></button>
+                <button type="button" class="nf-grid-filter-clear" title="Clear filter" aria-label="Clear filter"><i class="fa fa-times"></i></button>
             </div>
             <div class="nf-grid-filter-chips">
                 <span class="nf-gf-chip ${gridFilterState.status === 'all' ? 'is-active' : ''}" data-status="all">All</span>
@@ -1224,6 +1243,26 @@
                 window.scrollTo(0, lockedScrollY);
             }
         }
+    }
+
+    function trapFocus(container) {
+        if (!container) return () => {};
+        const selectors = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+        const getFocusables = () => [...container.querySelectorAll(selectors)].filter(el => el.offsetParent !== null || container === el);
+        const onKey = (e) => {
+            if (e.key !== 'Tab') return;
+            const items = getFocusables();
+            if (!items.length) { e.preventDefault(); container.focus?.(); return; }
+            const first = items[0];
+            const last = items[items.length - 1];
+            if (e.shiftKey) {
+                if (document.activeElement === first || document.activeElement === container) { e.preventDefault(); last.focus(); }
+            } else if (document.activeElement === last) {
+                e.preventDefault(); first.focus();
+            }
+        };
+        container.addEventListener('keydown', onKey);
+        return () => container.removeEventListener('keydown', onKey);
     }
 
     function attachSheetSwipeDismiss(sheetEl, getScrollEl, onDismiss) {
@@ -2546,6 +2585,15 @@
                 scroll-behavior: auto !important;
             }
         }
+
+        @media (prefers-reduced-motion: reduce) {
+            *, *::before, *::after {
+                animation-duration: 0.01ms !important;
+                animation-iteration-count: 1 !important;
+                transition-duration: 0.01ms !important;
+                scroll-behavior: auto !important;
+            }
+        }
     `;
 
     (function injectBaseCss() {
@@ -2594,6 +2642,7 @@
             queueDirty = false;
         } catch (e) {
             queueDirty = true;
+            reportStorageError('queue', e);
         }
     }
 
@@ -2880,7 +2929,7 @@
         const prog = settings.enableReadProgress ? getReadProgress(sid) : null;
         const page = (prog && prog.page > 1) ? prog.page : 1;
         const url = `/g/${encodeURIComponent(sid)}/${page}/`;
-        if (settings.openInNewTab) window.open(url, '_blank', 'noopener,noreferrer');
+        if (settings.openInNewTab) openUrlInNewTab(url, true);
         else window.location.assign(url);
         return true;
     }
@@ -2921,15 +2970,27 @@
                     closeHist();
                 }
             };
+            overlay._nfOnHistKey = onHistKey;
+            let releaseHistFocusTrap = () => {};
+            let prevHistFocus = null;
+            const releaseHistFocus = () => { releaseHistFocusTrap(); releaseHistFocusTrap = () => {}; };
+            overlay._nfReleaseHistFocus = releaseHistFocus;
             const closeHist = () => {
                 overlay.classList.remove('active');
                 document.removeEventListener('keydown', onHistKey, true);
+                releaseHistFocus();
                 setBodyScrollLock('history-modal', false);
+                if (prevHistFocus?.isConnected) prevHistFocus.focus({ preventScroll: true });
+                prevHistFocus = null;
             };
             overlay._nfOpenHist = () => {
+                prevHistFocus = document.activeElement instanceof HTMLElement ? document.activeElement : prevHistFocus;
                 overlay.classList.add('active');
+                document.removeEventListener('keydown', onHistKey, true);
                 document.addEventListener('keydown', onHistKey, true);
                 setBodyScrollLock('history-modal', true);
+                releaseHistFocusTrap();
+                releaseHistFocusTrap = trapFocus(overlay.querySelector('.nf-modal'));
                 overlay.querySelector('.nf-modal')?.focus({ preventScroll: true });
             };
             overlay.querySelector('.nf-modal-close').onclick = closeHist;
@@ -3078,9 +3139,9 @@
                 const pinned = isQueueItemPinned(item);
                 const showTopBtn = !(dockCurrentPage === 1 && idx === 0 && !dockFilterQuery && dockFilterStatus === 'all') && !pinned;
                 const topBtnHtml = showTopBtn
-                    ? `<button type="button" class="nf-q-top-btn" data-id="${escHtml(item.id)}" title="Move to top of queue"><i class="fa fa-arrow-up"></i></button>`
+                    ? `<button type="button" class="nf-q-top-btn" data-id="${escHtml(item.id)}" title="Move to top of queue" aria-label="Move to top of queue"><i class="fa fa-arrow-up"></i></button>`
                     : '';
-                const pinBtnHtml = `<button type="button" class="nf-q-pin-btn${pinned ? ' is-pinned' : ''}" data-pin-id="${escHtml(item.id)}" title="${pinned ? 'Unpin from top' : 'Pin to top'}" aria-pressed="${pinned ? 'true' : 'false'}"><i class="fa fa-thumb-tack"></i></button>`;
+                const pinBtnHtml = `<button type="button" class="nf-q-pin-btn${pinned ? ' is-pinned' : ''}" data-pin-id="${escHtml(item.id)}" title="${pinned ? 'Unpin from top' : 'Pin to top'}" aria-label="${pinned ? 'Unpin from top' : 'Pin to top'}" aria-pressed="${pinned ? 'true' : 'false'}"><i class="fa fa-thumb-tack"></i></button>`;
                 return `
                 <li class="queue-item${pinned ? ' is-pinned' : ''}${pendingQueueDeletes.has(String(item.id)) ? ' to-delete' : ''}" data-id="${escHtml(item.id)}">
                   <div class="queue-image-wrapper">
@@ -3111,9 +3172,9 @@
                 if (paginationContainer.dataset.pagKey !== pagKey) {
                     paginationContainer.dataset.pagKey = pagKey;
                     paginationContainer.innerHTML = `
-                        <button class="queue-dock-btn queue-dock-prev" ${dockCurrentPage === 1 ? 'disabled' : ''}><i class="fa fa-chevron-left"></i></button>
+                        <button class="queue-dock-btn queue-dock-prev" ${dockCurrentPage === 1 ? 'disabled' : ''} aria-label="Previous queue page"><i class="fa fa-chevron-left"></i></button>
                         <span class="queue-page-info">${dockCurrentPage} / ${totalPages}</span>
-                        <button class="queue-dock-btn queue-dock-next" ${dockCurrentPage === totalPages ? 'disabled' : ''}><i class="fa fa-chevron-right"></i></button>
+                        <button class="queue-dock-btn queue-dock-next" ${dockCurrentPage === totalPages ? 'disabled' : ''} aria-label="Next queue page"><i class="fa fa-chevron-right"></i></button>
                     `;
                 }
             } else {
@@ -3878,10 +3939,10 @@
                 galleryDiv.setAttribute('data-gid', item.id);
                 const isFirstOverall = currentPage === 1 && idx === 0 && !hasActiveFilter && !pinned;
                 const moveControls = queuePageReorderMode
-                    ? `<button type="button" class="nf-q-card-move-btn" data-move-gid="${escHtml(item.id)}" data-move-dir="-1" title="Move up"><i class="fa fa-arrow-up"></i></button>
-                       <button type="button" class="nf-q-card-move-btn" data-move-gid="${escHtml(item.id)}" data-move-dir="1" title="Move down"><i class="fa fa-arrow-down"></i></button>`
+                    ? `<button type="button" class="nf-q-card-move-btn" data-move-gid="${escHtml(item.id)}" data-move-dir="-1" title="Move up" aria-label="Move up"><i class="fa fa-arrow-up"></i></button>
+                       <button type="button" class="nf-q-card-move-btn" data-move-gid="${escHtml(item.id)}" data-move-dir="1" title="Move down" aria-label="Move down"><i class="fa fa-arrow-down"></i></button>`
                     : '';
-                const pinBtn = `<button type="button" class="nf-q-card-pin-btn${pinned ? ' is-pinned' : ''}" data-pin-gid="${escHtml(item.id)}" title="${pinned ? 'Unpin from top' : 'Pin to top'}" aria-pressed="${pinned ? 'true' : 'false'}"><i class="fa fa-thumb-tack"></i></button>`;
+                const pinBtn = `<button type="button" class="nf-q-card-pin-btn${pinned ? ' is-pinned' : ''}" data-pin-gid="${escHtml(item.id)}" title="${pinned ? 'Unpin from top' : 'Pin to top'}" aria-label="${pinned ? 'Unpin from top' : 'Pin to top'}" aria-pressed="${pinned ? 'true' : 'false'}"><i class="fa fa-thumb-tack"></i></button>`;
 
                 const noteText = getGalleryNote(item.id);
                 const noteBadge = noteText ? `<span class="nf-q-card-note" title="${escHtml(noteText)}"><i class="fa fa-sticky-note"></i></span>` : '';
@@ -4035,6 +4096,7 @@
             localStorage.setItem('nhentai_flow_favs', JSON.stringify([...favCache]));
         } catch (e) {
             console.error('[NHentai Flow] Could not save favorites:', e);
+            reportStorageError('favorites', e);
         }
     }
 
@@ -4045,31 +4107,47 @@
         } catch (e) {}
     }
 
+    const storageRefreshTimers = new Map();
+    function scheduleStorageRefresh(key, fn, delay = 80) {
+        clearTimeout(storageRefreshTimers.get(key));
+        storageRefreshTimers.set(key, setTimeout(() => {
+            storageRefreshTimers.delete(key);
+            try { fn(); } catch (err) { console.error('[NHentai Flow] storage refresh failed', key, err); }
+        }, delay));
+    }
+
     window.addEventListener('storage', (e) => {
-        if (e.key === 'nhentai_flow_favs') reloadFavCacheFromStorage();
-        else if (e.key === 'nhentai_flow_settings') {
+        if (e.key === 'nhentai_flow_favs') {
+            scheduleStorageRefresh('favs', reloadFavCacheFromStorage);
+        } else if (e.key === 'nhentai_flow_settings') {
             const before = JSON.stringify(settings);
             settings = loadSettings(readJSON('nhentai_flow_settings', {}));
             applySettings();
             if (JSON.stringify(settings) !== before) setTimeout(() => window.location.reload(), 150);
         } else if (e.key === READ_PROGRESS_KEY) {
-            const fresh = readJSON(READ_PROGRESS_KEY, {});
-            readProgressMap = (fresh && typeof fresh === 'object' && !Array.isArray(fresh)) ? fresh : {};
-            updateAllMarkers();
-            updateQueueWidget();
-            initContinueShelf();
-            if (/^\/g\/\d+\/?$/.test(window.location.pathname)) initGalleryPageFeatures();
+            scheduleStorageRefresh('progress', () => {
+                const fresh = readJSON(READ_PROGRESS_KEY, {});
+                readProgressMap = (fresh && typeof fresh === 'object' && !Array.isArray(fresh)) ? fresh : {};
+                updateAllMarkers();
+                updateQueueWidget();
+                initContinueShelf();
+                if (/^\/g\/\d+\/?$/.test(window.location.pathname)) initGalleryPageFeatures();
+            });
         } else if (e.key === READ_HISTORY_KEY) {
-            readHistoryList = readList(READ_HISTORY_KEY);
+            scheduleStorageRefresh('history', () => { readHistoryList = readList(READ_HISTORY_KEY); updateAllMarkers(); initContinueShelf(); });
         } else if (e.key === GALLERY_NOTES_KEY) {
-            const freshNotes = readJSON(GALLERY_NOTES_KEY, {});
-            galleryNotesMap = (freshNotes && typeof freshNotes === 'object' && !Array.isArray(freshNotes)) ? freshNotes : {};
-            updateQueueWidget();
-            if (/^\/g\/\d+\/?$/.test(window.location.pathname)) initGalleryPageFeatures();
+            scheduleStorageRefresh('notes', () => {
+                const freshNotes = readJSON(GALLERY_NOTES_KEY, {});
+                galleryNotesMap = (freshNotes && typeof freshNotes === 'object' && !Array.isArray(freshNotes)) ? freshNotes : {};
+                updateQueueWidget();
+                if (/^\/g\/\d+\/?$/.test(window.location.pathname)) initGalleryPageFeatures();
+            });
         } else if (e.key === PAGE_COUNT_CACHE_KEY) {
-            const freshCounts = readJSON(PAGE_COUNT_CACHE_KEY, {});
-            pageCountCache = (freshCounts && typeof freshCounts === 'object' && !Array.isArray(freshCounts)) ? freshCounts : {};
-            updateAllMarkers();
+            scheduleStorageRefresh('pageCounts', () => {
+                const freshCounts = readJSON(PAGE_COUNT_CACHE_KEY, {});
+                pageCountCache = (freshCounts && typeof freshCounts === 'object' && !Array.isArray(freshCounts)) ? freshCounts : {};
+                updateAllMarkers();
+            });
         } else if (e.key === BACKUP_META_KEY) {
             const freshMeta = readJSON(BACKUP_META_KEY, {});
             backupMeta = (freshMeta && typeof freshMeta === 'object' && !Array.isArray(freshMeta)) ? freshMeta : {};
@@ -4106,13 +4184,22 @@
         }
     }
 
-    function updateAllMarkers(targetId = null) {
+    let _markerRefreshTimer = 0;
+    function _runMarkerRefresh(targetId = null) {
         const selector = targetId !== null
             ? `${SEL.gallery}[data-init="1"][data-gid="${CSS.escape(String(targetId))}"]`
             : `${SEL.gallery}[data-init="1"]`;
         document.querySelectorAll(selector).forEach(g => {
             if (g.updateMarkersFn) g.updateMarkersFn();
         });
+    }
+    function updateAllMarkers(targetId = null) {
+        if (targetId !== null) { _runMarkerRefresh(targetId); return; }
+        if (_markerRefreshTimer) return;
+        _markerRefreshTimer = setTimeout(() => {
+            _markerRefreshTimer = 0;
+            _runMarkerRefresh(null);
+        }, 60);
     }
 
     // ==========================================================================
@@ -7948,6 +8035,28 @@
     // 13. DATA MANAGEMENT (BACKUP/RESTORE)
     // ==========================================================================
 
+    function buildDebugInfo() {
+        const version = (typeof GM_info !== 'undefined' && GM_info?.script?.version) ? GM_info.script.version : 'unknown';
+        return {
+            version,
+            time: new Date().toISOString(),
+            url: location.href,
+            route: { isReader, isQueueView: isQueueView(), path: location.pathname },
+            settings: { ...settings },
+            counts: {
+                queue: readingQueue.length,
+                favs: favCache.size,
+                history: readHistoryList.length,
+                notes: Object.keys(galleryNotesMap || {}).length,
+                readProgress: Object.keys(readProgressMap || {}).length,
+                pageCounts: Object.keys(pageCountCache || {}).length
+            },
+            backup: { lastExportAt: backupMeta?.lastExportAt || null },
+            lastError: nfLastError || null,
+            userAgent: navigator.userAgent
+        };
+    }
+
     function openDataSummaryModal() {
         document.getElementById('nf-stats-modal')?.remove();
         const overlay = document.createElement('div');
@@ -8120,17 +8229,23 @@
                                 : ''}
                     </p>
                 </div>
-                <div class="nf-modal-footer" style="justify-content:end">
+                <div class="nf-modal-footer" style="justify-content:space-between;gap:8px;flex-wrap:wrap">
+                    <div class="nf-footer-actions">
+                        <button type="button" class="nf-btn" id="nf-copy-debug">Copy Debug Info</button>
+                    </div>
                     <div class="nf-footer-actions">
                         <button type="button" class="nf-btn nf-btn-primary" data-close>Close</button>
                     </div>
                 </div>
             </div>`;
 
+        const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
         const close = () => {
             document.removeEventListener('keydown', onKey, true);
+            releaseFocusTrap();
             overlay.remove();
             setBodyScrollLock('data-summary', false);
+            if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
         };
         const onKey = (e) => {
             if (e.key === 'Escape') {
@@ -8143,9 +8258,16 @@
         document.body.appendChild(overlay);
         setBodyScrollLock('data-summary', true);
         document.addEventListener('keydown', onKey, true);
+        const releaseFocusTrap = trapFocus(overlay.querySelector('.nf-modal'));
         overlay.querySelector('.nf-modal-close').onclick = close;
         overlay.querySelector('[data-close]').onclick = close;
         overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(); });
+        const dbgBtn = overlay.querySelector('#nf-copy-debug');
+        if (dbgBtn) dbgBtn.onclick = async () => {
+            const info = buildDebugInfo();
+            await copyToClipboard(JSON.stringify(info, null, 2));
+            flashButton(dbgBtn, '<i class="fa fa-check"></i> Copied');
+        };
         overlay.querySelectorAll('.nf-goal-input').forEach(input => {
             input.addEventListener('change', () => {
                 const key = input.dataset.goalKey;
@@ -8207,6 +8329,59 @@
         const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
         const has = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
 
+        function migrateBackup(data) {
+            if (!isObject(data)) return data;
+            const out = { ...data };
+            const ver = Number(out.version) || 0;
+            if (has(out, 'queue') && Array.isArray(out.queue)) {
+                out.queue = out.queue.map(item => {
+                    if (!isObject(item)) return item;
+                    return {
+                        ...item,
+                        id: String(item.id),
+                        title: typeof item.title === 'string' ? item.title : `#${item.id}`,
+                        coverUrl: typeof item.coverUrl === 'string' ? item.coverUrl : '',
+                        galleryUrl: typeof item.galleryUrl === 'string' ? item.galleryUrl : `${location.origin}/g/${item.id}/`,
+                        pinned: item.pinned === true,
+                        addedAt: Number.isFinite(item.addedAt) ? item.addedAt : Date.now()
+                    };
+                });
+            }
+            if (ver < 22 && !has(out, 'galleryNotes')) out.galleryNotes = {};
+            if (ver < 22 && !has(out, 'backupMeta')) out.backupMeta = {};
+            if (has(out, 'galleryNotes') && isObject(out.galleryNotes)) {
+                const notes = {};
+                for (const [k, v] of Object.entries(out.galleryNotes)) {
+                    if (!/^[1-9]\d*$/.test(String(k))) continue;
+                    if (typeof v === 'string') notes[String(k)] = { note: v.slice(0, 500), ts: Date.now() };
+                    else if (isObject(v) && typeof v.note === 'string') notes[String(k)] = { note: v.note.slice(0, 500), ts: Number.isFinite(v.ts) ? v.ts : Date.now() };
+                }
+                out.galleryNotes = notes;
+            }
+            if (has(out, 'readProgress') && isObject(out.readProgress)) {
+                const rp = {};
+                for (const [k, v] of Object.entries(out.readProgress)) {
+                    if (!/^[1-9]\d*$/.test(String(k)) || !isObject(v)) continue;
+                    const page = parseInt(v.page, 10);
+                    if (!Number.isFinite(page) || page < 1) continue;
+                    rp[String(k)] = { page, total: Number.isFinite(v.total) ? v.total : 0, ts: Number.isFinite(v.ts) ? v.ts : Date.now() };
+                }
+                out.readProgress = rp;
+            }
+            if (has(out, 'readHistory') && Array.isArray(out.readHistory)) {
+                out.readHistory = out.readHistory.filter(item => isObject(item) && /^[1-9]\d*$/.test(String(item.id))).map(item => ({
+                    id: String(item.id),
+                    title: typeof item.title === 'string' ? item.title : `#${item.id}`,
+                    coverUrl: typeof item.coverUrl === 'string' ? item.coverUrl : '',
+                    galleryUrl: typeof item.galleryUrl === 'string' ? item.galleryUrl : `${location.origin}/g/${item.id}/`,
+                    page: Math.max(1, parseInt(item.page, 10) || 1),
+                    total: Number.isFinite(item.total) ? item.total : 0,
+                    ts: Number.isFinite(item.ts) ? item.ts : Date.now()
+                }));
+            }
+            return out;
+        }
+
         function validate(data) {
             if (!isObject(data)) throw new Error('The file must contain a JSON object.');
             if (!['settings', 'queue', 'queueSort', 'savedSearches', 'favorites', 'readProgress', 'readHistory', 'pageCounts', 'galleryNotes', 'backupMeta'].some(key => has(data, key))) {
@@ -8222,10 +8397,12 @@
                     if (typeof value !== expected || (expected === 'number' && !Number.isFinite(value))) {
                         throw new Error(`Invalid setting: ${key}`);
                     }
-                }
-                for (const [key, allowed] of Object.entries(ENUM_SETTINGS)) {
-                    if (has(data.settings, key) && !allowed.has(data.settings[key])) {
+                    if (ENUM_SETTINGS[key] && !ENUM_SETTINGS[key].has(value)) {
                         throw new Error(`Invalid setting: ${key}`);
+                    }
+                    if (NUM_LIMITS[key]) {
+                        const [min, max] = NUM_LIMITS[key];
+                        if (value < min || value > max) throw new Error(`Invalid setting: ${key}`);
                     }
                 }
             }
@@ -8396,7 +8573,7 @@
 
             let data;
             try {
-                data = JSON.parse(await file.text());
+                data = migrateBackup(JSON.parse(await file.text()));
                 validate(data);
             } catch (error) {
                 showToast(`Failed to read backup: ${error.message}`, 3500);
@@ -8416,15 +8593,11 @@
                 const current = readJSON('nhentai_flow_settings', {});
                 const imported = data.settings;
                 const result = {};
-
                 for (const key of Object.keys(DEFAULT_SETTINGS)) {
-                    if (merge && isObject(current) && has(current, key)) {
-                        result[key] = current[key];
-                    } else if (has(imported, key)) {
-                        result[key] = imported[key];
-                    }
+                    if (merge && isObject(current) && has(current, key)) result[key] = current[key];
+                    else if (has(imported, key)) result[key] = imported[key];
                 }
-                updates.set('nhentai_flow_settings', result);
+                updates.set('nhentai_flow_settings', loadSettings(result));
             }
 
             if (has(data, 'queue')) {
@@ -9051,7 +9224,12 @@
             el.classList.remove('is-visible', 'is-sheet');
             if (el.style) { el.style.transform = ''; el.style.transition = ''; }
         });
-        document.getElementById('nf-history-modal')?.classList.remove('active');
+        const histModal = document.getElementById('nf-history-modal');
+        if (histModal) {
+            histModal.classList.remove('active');
+            if (histModal._nfOnHistKey) document.removeEventListener('keydown', histModal._nfOnHistKey, true);
+            if (histModal._nfReleaseHistFocus) histModal._nfReleaseHistFocus();
+        }
         document.querySelector('.queue-toggle-btn')?.classList.remove('active');
         document.body.classList.remove('nf-queue-sheet-open', 'nf-sheet-open', 'nf-end-prompt-open');
         hoveredGallery = null;
