@@ -26,6 +26,7 @@ A mobile-first userscript for nhentai that adds queueing, reading progress, filt
 ### Reading
 - Continue reading memory/resume badges.
 - Continue Reading shelf on listing pages for in-progress galleries.
+- Visited/read galleries are highlighted from local read progress/history (more reliable than browser-only visited links).
 - Reader improvements for mobile (tap/swipe controls, theater behavior, end prompt, etc., depending on settings).
 - Private local notes on gallery pages (also visible in queue/history details).
 
@@ -44,8 +45,9 @@ A mobile-first userscript for nhentai that adds queueing, reading progress, filt
 ### Data & Privacy
 - Flow data is stored **locally in your browser** (localStorage/IndexedDB where used).
 - Flow Settings includes **Export / Import / Sync / Stats** tools.
-- Stats includes reading sessions, optional daily/weekly goals, and a backup health indicator (last export reminder).
+- Stats includes reading sessions, optional daily/weekly goals, a backup health indicator, and a **Copy Debug Info** button for troubleshooting.
 - Backups include settings, queue, searches, favorites, progress/history, page counts, and private gallery notes.
+- Import includes validation/migration safeguards for older or malformed backup data.
 - No external account is required by the script itself.
 
 ## Tips
