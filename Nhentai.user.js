@@ -1,13 +1,13 @@
 // ==UserScript==
 // @name         NHentai Flow
 // @namespace    NEnhanced
-// @version      2.0.1-mobile-v53
+// @version      2.0.1-mobile-v54
 // @description  Flip through gallery pages directly on a card, save galleries to your reading queue, scroll to the next results page, and more. Optimized & mobile-friendly build.
 // @author       ortabinkilng
 // @homepageURL  https://greasyfork.org/en/scripts/608908-nhentai-flow
 // @supportURL   https://greasyfork.org/en/scripts/608908-nhentai-flow/feedback
-// @downloadURL  https://raw.githubusercontent.com/ortabinkilng/nf-7q4x9k2-mirror/main/Nhentai.user.js
-// @updateURL    https://raw.githubusercontent.com/ortabinkilng/nf-7q4x9k2-mirror/main/Nhentai.user.js
+// @downloadURL  https://raw.githubusercontent.com/ortabinkilng/nh-flow-mobile/main/Nhentai.user.js
+// @updateURL    https://raw.githubusercontent.com/ortabinkilng/nh-flow-mobile/main/Nhentai.user.js
 // @match        *://nhentai.net/*
 // @match        *://*.nhentai.net/*
 // @grant        GM_addStyle
@@ -9041,7 +9041,7 @@
                         ${dataHtml}
                     </div>
                     <div class="nf-modal-footer">
-                        <a class="nf-footer-hint" href="https://github.com/ortabinkilng/nf-7q4x9k2-mirror#readme" target="_blank" rel="noopener noreferrer">
+                        <a class="nf-footer-hint" href="https://github.com/ortabinkilng/nh-flow-mobile#readme" target="_blank" rel="noopener noreferrer">
                             <i class="fa fa-question-circle" aria-hidden="true"></i> Help
                         </a>
                         <div class="nf-footer-actions">
