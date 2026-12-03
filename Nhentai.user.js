@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NHentai Flow
 // @namespace    NEnhanced
-// @version      2.0.1-mobile-v51
+// @version      2.0.1-mobile-v52
 // @description  Flip through gallery pages directly on a card, save galleries to your reading queue, scroll to the next results page, and more. Optimized & mobile-friendly build.
 // @author       ortabinkilng
 // @downloadURL  https://raw.githubusercontent.com/ortabinkilng/nf-7q4x9k2-mirror/main/Nhentai.user.js
@@ -10,6 +10,7 @@
 // @match        *://*.nhentai.net/*
 // @grant        GM_addStyle
 // @grant        GM_openInTab
+// @grant        GM_info
 // @grant        unsafeWindow
 // @run-at       document-start
 // @icon         data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABABAMAAABYR2ztAAAAIVBMVEXs2f/EuNqbl7Vzdo9KVWoiNEXtJ1TEKlGcLE5zL0tLMUj1ki+/AAABvklEQVR42u2TPU/jQBCGn3Wc+myjq8hJFsp1FOai6ygC4gdQwK+koUc6It11HFGQKHMkQqJLnEWii5Ol2I/YziZIiAbpXOzsrB/tzL4zI87Z/gX8Bz4NEAJwNprFyZUXEOfQ3B8DiM6VP0TYGgOg/v70As1v0jrD7z7gUK68yfodQTOcvfxw7rDrSxJCF0bkXh2KR+urr36hFpk9KLp+JX+7k3ufklBkA7NrTbTN5Yw4iYQdnOCLtg39f9rXaSeuWA1jDwG4+WWelTtgHumQlwA3Y0+5UwB2ASZjXz/0ABgA6trbMMItky0dJQDVY/MNAIttPamAUfmgEVT+oUyeAMQRJGEVIBvYCDvHkN+mqxtOAXgyIOExkJyUAK1tcTrT7pHJfAUY9f5oG0T1V4SmOgtZqR2rJE9Qt9KFitaA4sKNGMDyAYC90g3A/L4l53o7nQKIvZqS88e10tSkXqRqO8Bd9Aaw7L0BIMtO9BGA0+Ffn/aBLboHKPowFJkF2mkduAZ4cEAc18dfmlVRrZUFcpvhJkBaI6sjUAd4PxBZ824gNa289ggL6CbeYSMQZEDQ9QBW6vbzKOmA6JQiAvAKQdeDdXzGPvIAAAAASUVORK5CYII=
@@ -154,6 +155,10 @@
     }
 
     let readHistoryList = readList(READ_HISTORY_KEY);
+    let readHistoryIdSet = new Set(readHistoryList.map(h => String(h?.id || '')).filter(Boolean));
+    function rebuildReadHistorySet() {
+        readHistoryIdSet = new Set(readHistoryList.map(h => String(h?.id || '')).filter(Boolean));
+    }
     let galleryNotesMap = readJSON(GALLERY_NOTES_KEY, {});
     if (!galleryNotesMap || typeof galleryNotesMap !== 'object' || Array.isArray(galleryNotesMap)) {
         galleryNotesMap = {};
@@ -173,9 +178,11 @@
     }
 
     function saveReadHistoryList() {
+        rebuildReadHistorySet();
         try {
             if (readHistoryList.length > READ_HISTORY_MAX) {
                 readHistoryList = readHistoryList.slice(0, READ_HISTORY_MAX);
+                rebuildReadHistorySet();
             }
             localStorage.setItem(READ_HISTORY_KEY, JSON.stringify(readHistoryList));
         } catch (e) { reportStorageError('read history', e); }
@@ -798,6 +805,7 @@
         const shouldShow = settings.enableGridQuickFilter && !isReader && !isQueueView() && !/^\/g\/\d+/.test(window.location.pathname);
         if (!shouldShow) {
             if (existing) existing.remove();
+            document.querySelectorAll('.gallery.nf-gf-hidden').forEach(c => c.classList.remove('nf-gf-hidden'));
             return;
         }
         const firstContainer = document.querySelector('#content .index-container:not(.index-popular)');
@@ -1248,11 +1256,14 @@
     function trapFocus(container) {
         if (!container) return () => {};
         const selectors = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
-        const getFocusables = () => [...container.querySelectorAll(selectors)].filter(el => el.offsetParent !== null || container === el);
+        const getFocusables = () => [...container.querySelectorAll(selectors)].filter(el => {
+            if (el === container) return true;
+            return el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+        });
         const onKey = (e) => {
             if (e.key !== 'Tab') return;
             const items = getFocusables();
-            if (!items.length) { e.preventDefault(); container.focus?.(); return; }
+            if (!items.length) { e.preventDefault(); container.focus?.({ preventScroll: true }); return; }
             const first = items[0];
             const last = items[items.length - 1];
             if (e.shiftKey) {
@@ -2578,16 +2589,8 @@
         @media (prefers-reduced-motion: reduce) {
             .nf-toast, .nf-modal, .nf-modal-overlay, .queue-panel, .queue-list .queue-item,
             .nh-context-menu, .nh-cm-backdrop, .nf-dock-backdrop, .saved-search-extension,
-            .nf-grid-filter-bar, .inline-preview-ui, .nf-reader-end-prompt {
-                animation-duration: 0.01ms !important;
-                animation-iteration-count: 1 !important;
-                transition-duration: 0.01ms !important;
-                scroll-behavior: auto !important;
-            }
-        }
-
-        @media (prefers-reduced-motion: reduce) {
-            *, *::before, *::after {
+            .nf-grid-filter-bar, .inline-preview-ui, .nf-reader-end-prompt,
+            .nf-sub-row, .nf-range-row, .q-discover {
                 animation-duration: 0.01ms !important;
                 animation-iteration-count: 1 !important;
                 transition-duration: 0.01ms !important;
@@ -2996,12 +2999,6 @@
             overlay.querySelector('.nf-modal-close').onclick = closeHist;
             overlay.querySelector('#nf-hist-close').onclick = closeHist;
             overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) closeHist(); });
-            overlay.querySelector('#nf-hist-body').addEventListener('click', (e) => {
-                const mainLink = e.target.closest('.nf-hist-main');
-                if (mainLink && !settings.openInNewTab && !e.ctrlKey && !e.metaKey && e.button === 0) {
-                    closeHist();
-                }
-            });
             overlay.querySelector('#nf-hist-clear').onclick = () => {
                 if (confirm('Clear your recently viewed reading history?')) {
                     readHistoryList = [];
@@ -3012,17 +3009,23 @@
             };
             overlay.querySelector('#nf-hist-body').addEventListener('click', (e) => {
                 const noteBtn = e.target.closest('.nf-hist-note-btn');
-                if (!noteBtn) return;
-                e.preventDefault();
-                e.stopPropagation();
-                const id = noteBtn.dataset.noteId;
-                if (!id) return;
-                const current = getGalleryNote(id);
-                const next = window.prompt(`Private note for #${id} (leave empty to clear):`, current);
-                if (next === null) return;
-                setGalleryNote(id, next);
-                renderHistoryBody();
-                showToast(getGalleryNote(id) ? 'Note saved' : 'Note cleared');
+                if (noteBtn) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const id = noteBtn.dataset.noteId;
+                    if (!id) return;
+                    const current = getGalleryNote(id);
+                    const next = window.prompt(`Private note for #${id} (leave empty to clear):`, current);
+                    if (next === null) return;
+                    setGalleryNote(id, next);
+                    renderHistoryBody();
+                    showToast(getGalleryNote(id) ? 'Note saved' : 'Note cleared');
+                    return;
+                }
+                const mainLink = e.target.closest('.nf-hist-main');
+                if (mainLink && !settings.openInNewTab && !e.ctrlKey && !e.metaKey && e.button === 0) {
+                    closeHist();
+                }
             });
             attachSheetSwipeDismiss(overlay.querySelector('.nf-modal'), () => overlay.querySelector('.nf-modal-body'), closeHist);
         }
@@ -3905,15 +3908,24 @@
             filterRow.innerHTML = `<input type="text" class="nf-grid-filter-input" id="nf-qp-filter" placeholder="Filter queue by ID or title..." value="${escHtml(queuePageFilterQuery)}">`;
             content.appendChild(filterRow);
             const qpInput = filterRow.querySelector('#nf-qp-filter');
-            qpInput.addEventListener('input', () => {
+            const applyQpFilter = () => {
+                const start = qpInput.selectionStart;
+                const end = qpInput.selectionEnd;
                 queuePageFilterQuery = qpInput.value;
                 renderQueuePage();
                 const fresh = document.getElementById('nf-qp-filter');
                 if (fresh) {
-                    fresh.focus();
-                    fresh.setSelectionRange(fresh.value.length, fresh.value.length);
+                    fresh.focus({ preventScroll: true });
+                    const pos = typeof start === 'number' ? Math.min(start, fresh.value.length) : fresh.value.length;
+                    const posEnd = typeof end === 'number' ? Math.min(end, fresh.value.length) : pos;
+                    try { fresh.setSelectionRange(pos, posEnd); } catch (_) {}
                 }
+            };
+            qpInput.addEventListener('input', (e) => {
+                if (e.isComposing) return;
+                applyQpFilter();
             });
+            qpInput.addEventListener('compositionend', applyQpFilter);
         }
 
         const grid = document.createElement('div');
@@ -4134,7 +4146,7 @@
                 if (/^\/g\/\d+\/?$/.test(window.location.pathname)) initGalleryPageFeatures();
             });
         } else if (e.key === READ_HISTORY_KEY) {
-            scheduleStorageRefresh('history', () => { readHistoryList = readList(READ_HISTORY_KEY); updateAllMarkers(); initContinueShelf(); });
+            scheduleStorageRefresh('history', () => { readHistoryList = readList(READ_HISTORY_KEY); rebuildReadHistorySet(); updateAllMarkers(); initContinueShelf(); });
         } else if (e.key === GALLERY_NOTES_KEY) {
             scheduleStorageRefresh('notes', () => {
                 const freshNotes = readJSON(GALLERY_NOTES_KEY, {});
@@ -4652,15 +4664,20 @@
             if (data.pages && Array.isArray(data.pages)) pagesArray = data.pages;
             else if (data.images && data.images.pages && Array.isArray(data.images.pages)) pagesArray = data.images.pages;
 
+            const rawTitle = data.title;
+            const safeTitle = (typeof rawTitle === 'string'
+                ? rawTitle
+                : (rawTitle && (rawTitle.english || rawTitle.pretty || rawTitle.japanese))) || `#${id}`;
             const meta = {
-                id: data.id,
+                id: data.id || id,
                 media_id: data.media_id,
-                title: data.title.english || data.title.pretty || data.title.japanese,
+                title: safeTitle,
                 cover: coverUrl,
-                tags: data.tags || [],
+                tags: Array.isArray(data.tags) ? data.tags : [],
                 total: data.num_pages || 1,
                 pagesData: pagesArray
             };
+            nfDebug('Loaded metadata', id, meta.total);
 
             lruMapSet(metaCache, id, meta, META_CACHE_MAX);
             setCachedPageCount(id, meta.total);
@@ -4707,7 +4724,9 @@
 
     function getTagPageUrl(t) {
         if (t.url && typeof t.url === 'string') {
-            return t.url.startsWith('/') ? t.url : `/${t.url.replace(/^\/+/, '')}`;
+            const clean = t.url.trim();
+            if (/^https?:\/\//i.test(clean)) return safeUrl(clean) || '/';
+            return `/${clean.replace(/^\/+/, '')}`;
         }
         const type = encodeURIComponent(t.type || 'tag');
         const slug = t.slug
@@ -5031,7 +5050,7 @@
                 resumeBadge.style.display = 'none';
             }
             const sid = String(id);
-            const isRead = settings.highlightVisited && (!!readProgressMap[sid] || readHistoryList.some(h => String(h.id) === sid));
+            const isRead = settings.highlightVisited && (!!readProgressMap[sid] || readHistoryIdSet.has(sid));
             gallery.classList.toggle('nf-read', isRead);
             const state = states.get(id);
             let meta = metaCache.get(id);
@@ -5106,7 +5125,8 @@
                 let lastScrubPreview = 0;
 
                 const seekPct = (clientX) => {
-                    if (!seekRect) seekRect = seek.getBoundingClientRect();
+                    if (!seekRect || !seekRect.width) seekRect = seek.getBoundingClientRect();
+                    if (!seekRect.width) return 0;
                     return Math.max(0, Math.min(1, (clientX - seekRect.left) / seekRect.width));
                 };
                 const seekTo = (pct) => {
@@ -5967,7 +5987,11 @@
             jumpBtn.title = 'Jump to page';
             jumpBtn.onclick = () => {
                 if (!gid) return;
-                const n = Math.max(1, Math.min(total || Infinity, parseInt(jumpInput.value, 10) || 1));
+                const raw = jumpInput.value.trim();
+                if (!raw) { jumpInput.focus(); return; }
+                const parsed = parseInt(raw, 10);
+                if (!Number.isFinite(parsed)) { jumpInput.focus(); return; }
+                const n = Math.max(1, Math.min(total || Infinity, parsed));
                 window.location.assign(`/g/${gid}/${n}/`);
             };
             jumpInput.onkeydown = (e) => {
@@ -6361,7 +6385,7 @@
         const tol = tolerance === undefined ? SN_CFG.bottomTolerance : tolerance;
         const doc = document.documentElement;
         const scrollTop = window.pageYOffset || doc.scrollTop || 0;
-        const fullHeight = Math.max(doc.scrollHeight, document.body.scrollHeight);
+        const fullHeight = Math.max(doc.scrollHeight, document.body ? document.body.scrollHeight : 0);
         return scrollTop + window.innerHeight >= fullHeight - tol;
     }
 
@@ -6864,7 +6888,9 @@
         const domPageCount = extractGalleryPageCountFromDom();
         if (domPageCount > 0) setCachedPageCount(galleryId, domPageCount);
 
-        const pageTitle = document.querySelector(SEL.galleryTitle)?.textContent?.trim() || '';
+        const pageTitle = document.querySelector(SEL.galleryTitle)?.textContent?.trim()
+            || document.querySelector('#info h1, #info-block h1')?.textContent?.trim()
+            || '';
         const bigCoverImg = document.querySelector(SEL.bigCover);
         const bigCoverUrl = bigCoverImg ? (bigCoverImg.dataset.src || bigCoverImg.src || '') : '';
         const existingProg = getReadProgress(galleryId);
@@ -6946,6 +6972,12 @@
             if (noteInput) {
                 noteInput.value = getGalleryNote(galleryId);
                 noteInput.addEventListener('input', () => syncNoteStatus('Unsaved'));
+                noteInput.addEventListener('keydown', (e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                        e.preventDefault();
+                        noteSave?.click();
+                    }
+                });
             }
             if (noteSave) {
                 noteSave.onclick = () => {
@@ -7566,6 +7598,14 @@
             }, 0);
         }, { capture: true, signal: flowSignal });
 
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && barContainer.classList.contains('is-visible') && !document.querySelector('.nf-modal-overlay.active')) {
+                barContainer.classList.remove('is-visible');
+                trigger.classList.remove('is-active');
+                document.body.classList.remove('nf-saved-search-open');
+            }
+        }, { signal: flowSignal });
+
         let renderTimeout;
         if (input) {
             input.addEventListener('input', () => {
@@ -7618,7 +7658,8 @@
 
             currentTargetId = gallery.dataset.gid;
             currentTargetUrl = link.href;
-            currentTargetCoverUrl = gallery.querySelector(SEL.coverImage)?.src || gallery.querySelector('img')?.src || '';
+            const coverImgEl = gallery.querySelector(SEL.coverImage) || gallery.querySelector('img');
+            currentTargetCoverUrl = coverImgEl?.dataset?.originalSrc || coverImgEl?.dataset?.src || coverImgEl?.src || '';
             currentTargetTitle = gallery.querySelector(SEL.caption)?.textContent.trim()
                 || metaCache.get(currentTargetId)?.title
                 || '';
@@ -8008,10 +8049,14 @@
                 </div>
             </div>`;
 
+        const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        let releaseTrap = () => {};
         const close = () => {
             document.removeEventListener('keydown', onKey, true);
+            releaseTrap();
             overlay.remove();
             setBodyScrollLock('shortcuts-modal', false);
+            if (prevFocus?.isConnected) prevFocus.focus({ preventScroll: true });
         };
         const onKey = (e) => {
             if (e.key === 'Escape' || e.key === '?') {
@@ -8024,6 +8069,7 @@
         document.body.appendChild(overlay);
         setBodyScrollLock('shortcuts-modal', true);
         document.addEventListener('keydown', onKey, true);
+        releaseTrap = trapFocus(overlay.querySelector('.nf-modal'));
         overlay.querySelector('.nf-modal-close').onclick = close;
         overlay.querySelector('[data-close]').onclick = close;
         overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(); });
@@ -8036,7 +8082,7 @@
     // ==========================================================================
 
     function buildDebugInfo() {
-        const version = (typeof GM_info !== 'undefined' && GM_info?.script?.version) ? GM_info.script.version : 'unknown';
+        const version = (typeof GM_info !== 'undefined' && GM_info?.script?.version) ? GM_info.script.version : '2.0.1-mobile-v51';
         return {
             version,
             time: new Date().toISOString(),
@@ -8347,8 +8393,11 @@
                     };
                 });
             }
-            if (ver < 22 && !has(out, 'galleryNotes')) out.galleryNotes = {};
-            if (ver < 22 && !has(out, 'backupMeta')) out.backupMeta = {};
+            const hasAnyKnownCategory = ['settings', 'queue', 'queueSort', 'savedSearches', 'favorites', 'readProgress', 'readHistory', 'pageCounts', 'galleryNotes', 'backupMeta'].some(k => has(out, k));
+            if (hasAnyKnownCategory && ver > 0 && ver < 22) {
+                if (!has(out, 'galleryNotes')) out.galleryNotes = {};
+                if (!has(out, 'backupMeta')) out.backupMeta = {};
+            }
             if (has(out, 'galleryNotes') && isObject(out.galleryNotes)) {
                 const notes = {};
                 for (const [k, v] of Object.entries(out.galleryNotes)) {
@@ -8865,7 +8914,8 @@
                 ['hide', 'Hide matching cards']
             ]},
             { toggle: 'blacklistPlaceholderReveal', depends: 'enableBlacklist', name: 'Show placeholder on hidden cards', desc: 'Replace hidden cards with a tap-to-reveal placeholder instead of collapsing the grid slot.' },
-            { custom: 'blacklistRules', depends: 'enableBlacklist', name: 'Blocked terms / tags', desc: 'Add rules with a type and term. One-tap block buttons on tags add rules automatically.' }
+            { custom: 'blacklistRules', depends: 'enableBlacklist', name: 'Blocked terms / tags', desc: 'Add rules with a type and term. One-tap block buttons on tags add rules automatically.' },
+            ['debugLogs', 'Debug logging', 'Log diagnostic details to the browser console for troubleshooting.']
         ]}
     ];
 
@@ -9013,21 +9063,31 @@
                     const type = String(e.target.type || '').toLowerCase();
                     const isTextInput = tag === 'INPUT' && !['checkbox', 'radio', 'range', 'button', 'submit', 'reset'].includes(type);
                     const isTyping = isTextInput || tag === 'TEXTAREA' || e.target.isContentEditable === true;
-                    if (!isTyping && tag !== 'BUTTON' && tag !== 'SELECT') {
+                    if (!isTyping && tag !== 'BUTTON' && tag !== 'SELECT' && tag !== 'A') {
                         e.preventDefault();
                         overlay.querySelector('#nf-save-settings-btn')?.click();
                     }
                 }
             };
+            let releaseSettingsTrap = () => {};
+            let prevSettingsFocus = null;
             const closeModal = () => {
                 overlay.classList.remove('active');
                 document.removeEventListener('keydown', onKey, true);
+                releaseSettingsTrap();
+                releaseSettingsTrap = () => {};
                 setBodyScrollLock('settings-modal', false);
+                if (prevSettingsFocus?.isConnected) prevSettingsFocus.focus({ preventScroll: true });
+                prevSettingsFocus = null;
             };
             overlay._nfOpen = () => {
+                prevSettingsFocus = document.activeElement instanceof HTMLElement ? document.activeElement : prevSettingsFocus;
                 overlay.classList.add('active');
+                document.removeEventListener('keydown', onKey, true);
                 document.addEventListener('keydown', onKey, true);
                 setBodyScrollLock('settings-modal', true);
+                releaseSettingsTrap();
+                releaseSettingsTrap = trapFocus(overlay.querySelector('.nf-modal'));
                 const box = overlay.querySelector('.nf-modal');
                 if (box) box.focus({ preventScroll: true });
             };
@@ -9220,6 +9280,12 @@
         setBodyScrollLock('queue-sheet', false);
         setBodyScrollLock('action-sheet', false);
         setBodyScrollLock('history-modal', false);
+        setBodyScrollLock('settings-modal', false);
+        setBodyScrollLock('data-summary', false);
+        setBodyScrollLock('shortcuts-modal', false);
+        document.getElementById('nf-settings-modal')?.classList.remove('active');
+        document.getElementById('nf-stats-modal')?.remove();
+        document.getElementById('nf-shortcuts-modal')?.remove();
         document.querySelectorAll('.queue-panel, .nf-dock-backdrop, .nh-context-menu, .nh-cm-backdrop').forEach(el => {
             el.classList.remove('is-visible', 'is-sheet');
             if (el.style) { el.style.transform = ''; el.style.transition = ''; }
@@ -9254,7 +9320,10 @@
                 }
                 states.delete(gid);
             }
-            gal.classList.remove('nf-two-markers');
+            gal.classList.remove('nf-two-markers', 'is-previewing', 'touch-active', 'nf-tags-open', 'nf-read', 'nf-blacklisted-dim', 'nf-blacklisted-hide', 'nf-blacklisted-placeholder', 'nf-bl-revealed', 'nf-gf-hidden');
+            gal.style.width = '';
+            gal.style.height = '';
+            gal.removeAttribute('data-fixed-dimensions');
             gal.removeAttribute('data-observed');
             gal.removeAttribute('data-init');
             gal.removeAttribute('data-bl-checked');
