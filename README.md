@@ -7,7 +7,11 @@ A mobile-first userscript for nhentai that adds queueing, reading progress, filt
 1. Install a userscript manager:
    - **Android:** Violentmonkey (recommended) or Tampermonkey
    - **iOS:** a userscript-capable browser/app that supports user scripts
-2. Install/update from the raw script URL:
+2. Install from Greasy Fork (recommended):
+
+   https://greasyfork.org/en/scripts/608908-nhentai-flow
+
+   Or install/update from the raw script URL:
 
    https://raw.githubusercontent.com/ortabinkilng/nf-7q4x9k2-mirror/main/Nhentai.user.js
 
@@ -73,6 +77,12 @@ Use **Flow Settings → Data**:
   - browser + userscript manager
   - page URL/type (home/gallery/reader/queue)
   - what you tapped and what happened
+
+## Links
+
+- Greasy Fork: https://greasyfork.org/en/scripts/608908-nhentai-flow
+- GitHub: https://github.com/ortabinkilng/nf-7q4x9k2-mirror
+- Raw install/update: https://raw.githubusercontent.com/ortabinkilng/nf-7q4x9k2-mirror/main/Nhentai.user.js
 
 ## License
 
