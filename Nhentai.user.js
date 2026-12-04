@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NHentai Flow
 // @namespace    NEnhanced
-// @version      2.0.1-mobile-v54
+// @version      2.0.1-mobile-v55
 // @description  Flip through gallery pages directly on a card, save galleries to your reading queue, scroll to the next results page, and more. Optimized & mobile-friendly build.
 // @author       ortabinkilng
 // @homepageURL  https://greasyfork.org/en/scripts/608908-nhentai-flow
@@ -248,6 +248,7 @@
         if (idx > -1) readHistoryList.splice(idx, 1);
         readHistoryList.unshift(entry);
         saveReadHistoryList();
+        bumpContinueShelfVersion();
         if (typeof updateAllMarkers === 'function') updateAllMarkers(sid);
     }
 
@@ -266,6 +267,7 @@
         if (!(prev && prev.page === pg && prev.total === knownTotal)) {
             readProgressMap[sid] = { page: pg, total: knownTotal, ts: Date.now() };
             saveReadProgressMap();
+            bumpContinueShelfVersion();
         }
         recordReadHistory(sid, pg, knownTotal, title, coverUrl);
         if (typeof updateAllMarkers === 'function') updateAllMarkers(sid);
@@ -276,6 +278,7 @@
         if (sid in readProgressMap) {
             delete readProgressMap[sid];
             saveReadProgressMap();
+            bumpContinueShelfVersion();
             if (typeof updateAllMarkers === 'function') updateAllMarkers(sid);
         }
     }
@@ -759,7 +762,7 @@
         let visibleCount = 0;
         cards.forEach(card => {
             if (!isFiltering) {
-                card.classList.remove('nf-gf-hidden');
+                if (card.classList.contains('nf-gf-hidden')) card.classList.remove('nf-gf-hidden');
                 visibleCount++;
                 return;
             }
@@ -790,14 +793,18 @@
                 }
             }
 
-            card.classList.toggle('nf-gf-hidden', !match);
+            const shouldHide = !match;
+            if (card.classList.contains('nf-gf-hidden') !== shouldHide) {
+                card.classList.toggle('nf-gf-hidden', shouldHide);
+            }
             if (match) visibleCount++;
         });
 
         if (bar) {
             const countEl = bar.querySelector('.nf-gf-count');
             if (countEl) {
-                countEl.textContent = isFiltering ? `${visibleCount} / ${cards.length} shown` : `${cards.length} cards`;
+                const nextCountText = isFiltering ? `${visibleCount} / ${cards.length} shown` : `${cards.length} cards`;
+                if (countEl.textContent !== nextCountText) countEl.textContent = nextCountText;
             }
         }
     }
@@ -841,13 +848,19 @@
         `;
         firstContainer.parentNode.insertBefore(bar, firstContainer);
 
+        let gridFilterTimer = null;
+        const scheduleGridFilter = () => {
+            clearTimeout(gridFilterTimer);
+            gridFilterTimer = setTimeout(applyGridQuickFilter, 75);
+        };
         const kwInput = bar.querySelector('.nf-grid-filter-input');
         const clearBtn = bar.querySelector('.nf-grid-filter-clear');
         kwInput.addEventListener('input', () => {
             gridFilterState.keyword = kwInput.value;
-            applyGridQuickFilter();
+            scheduleGridFilter();
         });
         clearBtn.onclick = () => {
+            clearTimeout(gridFilterTimer);
             gridFilterState.keyword = '';
             kwInput.value = '';
             applyGridQuickFilter();
@@ -855,12 +868,14 @@
         };
         bar.querySelectorAll('.nf-gf-chip[data-status]').forEach(chip => {
             chip.onclick = () => {
+                clearTimeout(gridFilterTimer);
                 gridFilterState.status = chip.dataset.status;
                 bar.querySelectorAll('.nf-gf-chip[data-status]').forEach(c => c.classList.toggle('is-active', c === chip));
                 applyGridQuickFilter();
             };
         });
         bar.querySelector('.nf-gf-reset').onclick = () => {
+            clearTimeout(gridFilterTimer);
             gridFilterState.keyword = '';
             gridFilterState.status = 'all';
             gridFilterState.minPages = '';
@@ -874,7 +889,7 @@
             inp.addEventListener('input', () => {
                 if (inp.dataset.bound === 'min') gridFilterState.minPages = inp.value;
                 else gridFilterState.maxPages = inp.value;
-                applyGridQuickFilter();
+                scheduleGridFilter();
             });
         });
 
@@ -882,6 +897,9 @@
     }
 
     const CONTINUE_SHELF_MAX = 6;
+    let continueShelfDataVersion = 0;
+    let continueShelfLastRenderSig = '';
+    function bumpContinueShelfVersion() { continueShelfDataVersion++; }
 
     function getContinueShelfItems() {
         const historyById = new Map();
@@ -928,12 +946,19 @@
             !isReader && !isQueueView() && !/^\/g\/\d+/.test(window.location.pathname) &&
             !RE_FAV_PATH.test(window.location.pathname);
         if (!shouldShow) {
+            continueShelfLastRenderSig = '';
             if (existing) existing.remove();
+            return;
+        }
+
+        const stateSig = `${continueShelfDataVersion}|nt=${settings.openInNewTab ? 1 : 0}`;
+        if (existing && existing.isConnected && continueShelfLastRenderSig === stateSig) {
             return;
         }
 
         const items = getContinueShelfItems();
         if (!items.length) {
+            continueShelfLastRenderSig = '';
             if (existing) existing.remove();
             return;
         }
@@ -945,6 +970,7 @@
 
         const shelfKey = items.map(i => `${i.id}:${i.page}:${i.total}:${i.coverUrl}:${i.title}`).join('|') + `|nt=${settings.openInNewTab ? 1 : 0}`;
         if (existing && existing.isConnected && existing.dataset.shelfKey === shelfKey) {
+            continueShelfLastRenderSig = stateSig;
             const filterBar = document.getElementById('nf-grid-filter-bar');
             const anchor = (filterBar && filterBar.parentNode === firstContainer?.parentNode) ? filterBar : firstContainer;
             if (anchor && anchor.parentNode) {
@@ -962,6 +988,7 @@
         shelf.id = 'nf-continue-shelf';
         shelf.className = 'nf-continue-shelf';
         shelf.dataset.shelfKey = shelfKey;
+        continueShelfLastRenderSig = stateSig;
         shelf.innerHTML = `
             <div class="nf-cs-head">
                 <span class="nf-cs-title"><i class="fa fa-play-circle"></i> Continue reading</span>
@@ -1644,7 +1671,7 @@
             position: fixed; inset: 0; z-index: 999999; display: flex; justify-content: center; align-items: center; padding: 16px; box-sizing: border-box;
             background: rgba(0,0,0,.72); opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .15s, visibility 0s linear .15s; }
         .nf-modal-overlay.active { opacity: 1; visibility: visible; pointer-events: auto; transition: opacity .15s; }
-        .nf-modal { display: flex; flex-direction: column; width: 100%; max-width: 530px; max-height: min(90vh, 760px); max-height: min(90dvh, 760px); box-sizing: border-box; overflow: hidden;
+        .nf-modal { display: flex; flex-direction: column; width: 100%; max-width: 530px; max-height: min(90vh, 760px); max-height: min(90dvh, 760px); box-sizing: border-box; overflow: hidden; contain: layout style;
             background: var(--nf-bg); color: var(--nf-text); border-radius: 6px; box-shadow: 0 24px 64px rgba(0,0,0,.6);
             font-size: 14px; line-height: 1.4; transform: translateY(8px) scale(.98); transition: transform .15s; outline: none; }
         .nf-modal-overlay.active .nf-modal { transform: none; }
@@ -1765,7 +1792,7 @@
         .queue-toggle-btn:hover { background: #333; }
         .queue-toggle-btn.active { background: #2e2e2e; }
         .queue-count { background: #5b26ed; }
-        .queue-panel { color: #d9d9d9; background: #1f1f1f; max-width: calc(100vw - 16px); width: 350px; border-radius: 6px; overflow: hidden; margin-bottom: 10px; box-shadow: 0 4px 16px rgba(0,0,0,.6); display: block; visibility: hidden; opacity: 0; transform: translateX(100%); transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.2s; pointer-events: auto; }
+        .queue-panel { color: #d9d9d9; background: #1f1f1f; max-width: calc(100vw - 16px); width: 350px; border-radius: 6px; overflow: hidden; contain: layout style; margin-bottom: 10px; box-shadow: 0 4px 16px rgba(0,0,0,.6); display: block; visibility: hidden; opacity: 0; transform: translateX(100%); transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.2s; pointer-events: auto; }
         .queue-panel.is-visible { visibility: visible; opacity: 1; transform: translateX(0); }
         .queue-header { justify-content: flex-end !important; }
         .queue-header, .queue-dock-pagination { padding: 10px; background: #383838; display: flex; justify-content: space-between; user-select: none; align-items: center; font-weight: bold; }
@@ -2068,7 +2095,7 @@
         /* --- GRID INSTANT QUICK-FILTER BAR --- */
         .nf-grid-filter-bar {
             display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
-            max-width: 1180px; margin: 8px auto 12px; padding: 8px 12px;
+            max-width: 1180px; margin: 8px auto 12px; padding: 8px 12px; contain: layout style;
             background: #1b1b1b; border: 1px solid #2b2b2b; border-radius: 6px;
         }
         .nf-grid-filter-input-wrap { position: relative; flex: 1 1 200px; min-width: 170px; display: flex; align-items: center; }
@@ -3679,7 +3706,7 @@
         content.dataset.pagSig = pagSig();
 
         const ITEMS_PER_PAGE = 25;
-        let currentPage = parseInt(params.get('page')) || 1;
+        let currentPage = parseInt(params.get('page'), 10) || 1;
         const filteredItems = filterQueueList(readingQueue, queuePageFilterQuery, queuePageFilterStatus);
         const totalItems = filteredItems.length;
         const hasActiveFilter = !!queuePageFilterQuery || queuePageFilterStatus !== 'all';
@@ -4142,13 +4169,20 @@
             scheduleStorageRefresh('progress', () => {
                 const fresh = readJSON(READ_PROGRESS_KEY, {});
                 readProgressMap = (fresh && typeof fresh === 'object' && !Array.isArray(fresh)) ? fresh : {};
+                bumpContinueShelfVersion();
                 updateAllMarkers();
                 updateQueueWidget();
                 initContinueShelf();
                 if (/^\/g\/\d+\/?$/.test(window.location.pathname)) initGalleryPageFeatures();
             });
         } else if (e.key === READ_HISTORY_KEY) {
-            scheduleStorageRefresh('history', () => { readHistoryList = readList(READ_HISTORY_KEY); rebuildReadHistorySet(); updateAllMarkers(); initContinueShelf(); });
+            scheduleStorageRefresh('history', () => {
+                readHistoryList = readList(READ_HISTORY_KEY);
+                rebuildReadHistorySet();
+                bumpContinueShelfVersion();
+                updateAllMarkers();
+                initContinueShelf();
+            });
         } else if (e.key === GALLERY_NOTES_KEY) {
             scheduleStorageRefresh('notes', () => {
                 const freshNotes = readJSON(GALLERY_NOTES_KEY, {});
@@ -4470,7 +4504,21 @@
                 err.rateLimited = true;
                 throw err;
             }
-            const res = await fetch(url, opts);
+            const o = opts || {};
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 15000);
+            const onCallerAbort = () => ctrl.abort();
+            if (o.signal) {
+                if (o.signal.aborted) ctrl.abort();
+                else o.signal.addEventListener('abort', onCallerAbort, { once: true });
+            }
+            let res;
+            try {
+                res = await fetch(url, Object.assign({}, o, { signal: ctrl.signal }));
+            } finally {
+                clearTimeout(timer);
+                if (o.signal) o.signal.removeEventListener('abort', onCallerAbort);
+            }
             if (res.status !== 429) return res;
             const ra = parseFloat(res.headers.get('Retry-After'));
             const backoff = !isNaN(ra) && ra > 0 ? ra * 1000 : 10000 * Math.pow(2, attempt);
@@ -4591,12 +4639,26 @@
     const META_STORE_MAX = 40;
     let metaStoreIdx = null;
 
+    function getMetaStoreIdx() {
+        if (metaStoreIdx === null) {
+            try {
+                const parsed = JSON.parse(sessionStorage.getItem('nf_meta_idx') || '[]');
+                metaStoreIdx = Array.isArray(parsed) ? parsed.map(String) : [];
+            } catch (e) {
+                metaStoreIdx = [];
+            }
+        }
+        return metaStoreIdx;
+    }
+
     function metaStoreGet(id) {
         try {
-            const raw = sessionStorage.getItem('nf_meta_' + id);
+            const sid = String(id);
+            if (!getMetaStoreIdx().includes(sid)) return null;
+            const raw = sessionStorage.getItem('nf_meta_' + sid);
             if (!raw) return null;
             const o = JSON.parse(raw);
-            if (!o || !o.meta || Date.now() - o.ts > META_STORE_TTL) { metaStoreDrop(id); return null; }
+            if (!o || !o.meta || Date.now() - o.ts > META_STORE_TTL) { metaStoreDrop(sid); return null; }
             return o.meta;
         } catch (e) { return null; }
     }
@@ -4605,44 +4667,43 @@
         try {
             const sid = String(id);
             sessionStorage.removeItem('nf_meta_' + sid);
-            if (metaStoreIdx === null) {
-                const parsed = JSON.parse(sessionStorage.getItem('nf_meta_idx') || '[]');
-                metaStoreIdx = Array.isArray(parsed) ? parsed : [];
-            }
-            const idx = metaStoreIdx.indexOf(sid);
+            const idxArr = getMetaStoreIdx();
+            const idx = idxArr.indexOf(sid);
             if (idx > -1) {
-                metaStoreIdx.splice(idx, 1);
-                sessionStorage.setItem('nf_meta_idx', JSON.stringify(metaStoreIdx));
+                idxArr.splice(idx, 1);
+                sessionStorage.setItem('nf_meta_idx', JSON.stringify(idxArr));
             }
         } catch (e) {}
     }
 
     function metaStorePut(id, meta) {
         try {
-            if (metaStoreIdx === null) {
-                const parsed = JSON.parse(sessionStorage.getItem('nf_meta_idx') || '[]');
-                metaStoreIdx = Array.isArray(parsed) ? parsed : [];
-            }
+            const idxArr = getMetaStoreIdx();
             const sid = String(id);
-            const existing = metaStoreIdx.indexOf(sid);
-            if (existing > -1) metaStoreIdx.splice(existing, 1);
-            metaStoreIdx.push(sid);
-            while (metaStoreIdx.length > META_STORE_MAX) metaStoreDrop(metaStoreIdx.shift());
+            const existing = idxArr.indexOf(sid);
+            if (existing > -1) idxArr.splice(existing, 1);
+            idxArr.push(sid);
+            while (idxArr.length > META_STORE_MAX) {
+                const evictId = idxArr.shift();
+                if (evictId) sessionStorage.removeItem('nf_meta_' + evictId);
+            }
             sessionStorage.setItem('nf_meta_' + sid, JSON.stringify({ ts: Date.now(), meta }));
-            sessionStorage.setItem('nf_meta_idx', JSON.stringify(metaStoreIdx));
+            sessionStorage.setItem('nf_meta_idx', JSON.stringify(idxArr));
         } catch (e) {}
     }
 
     function getMeta(id, force, rl) {
-        if (!force && metaCache.has(id)) return Promise.resolve(metaCache.get(id));
+        const sid = String(id || '');
+        if (!sid) return Promise.resolve(null);
+        if (!force && metaCache.has(sid)) return Promise.resolve(metaCache.get(sid));
         if (!force) {
-            const stored = metaStoreGet(id);
-            if (stored) { lruMapSet(metaCache, id, stored, META_CACHE_MAX); return Promise.resolve(stored); }
+            const stored = metaStoreGet(sid);
+            if (stored) { lruMapSet(metaCache, sid, stored, META_CACHE_MAX); return Promise.resolve(stored); }
         }
-        if (metaInflight.has(id)) return metaInflight.get(id);
-        if ((metaFail.get(id) || 0) > Date.now()) return Promise.resolve(null);
-        const p = fetchMeta(id, rl).finally(() => metaInflight.delete(id));
-        metaInflight.set(id, p);
+        if (metaInflight.has(sid)) return metaInflight.get(sid);
+        if ((metaFail.get(sid) || 0) > Date.now()) return Promise.resolve(null);
+        const p = fetchMeta(sid, rl).finally(() => metaInflight.delete(sid));
+        metaInflight.set(sid, p);
         return p;
     }
 
@@ -4721,6 +4782,7 @@
         if (!info || !info.src || prefetchedUrls.has(info.src)) return;
         lruSetAdd(prefetchedUrls, info.src, 150);
         const img = new Image();
+        img.decoding = 'async';
         img.src = info.src;
     }
 
@@ -4831,6 +4893,7 @@
 
             if (state.loader) { state.loader.onload = null; state.loader.onerror = null; state.loader.src = ''; }
             const loader = new Image();
+            loader.decoding = 'async';
             state.loader = loader;
             let triedFallback = false;
 
@@ -5149,7 +5212,8 @@
                     const total = metaCache.get(id).total;
                     const page = Math.ceil(pct * total) || 1;
                     tip.style.left = `${clientX - seekRect.left}px`;
-                    tip.textContent = `${page} / ${total}`;
+                    const tipLabel = `${page} / ${total}`;
+                    if (tip.textContent !== tipLabel) tip.textContent = tipLabel;
                     if (livePreview) {
                         barFill.style.transform = `scaleX(${page / total})`;
                         const now = performance.now();
@@ -5456,11 +5520,12 @@
     function preloadReaderNextPage() {
         if (!isReader || isDataConstrained()) return;
         const curMatch = window.location.pathname.match(/^\/g\/(\d+)\/(\d+)\/?$/);
-        const preloadImg = (src) => {
+        const preloadImg = (src, priority = 'low') => {
             if (!src || prefetchedUrls.has(src)) return;
             lruSetAdd(prefetchedUrls, src, 150);
             const img = new Image();
             img.decoding = 'async';
+            if ('fetchPriority' in img) img.fetchPriority = priority;
             img.src = src;
         };
 
@@ -5470,13 +5535,13 @@
             const preloadNeighborsFromMeta = (meta) => {
                 if (!meta || !Array.isArray(meta.pagesData)) return false;
                 let any = false;
-                [curPage + 1, curPage + 2, curPage - 1].forEach(p => {
+                [curPage + 1, curPage + 2, curPage - 1].forEach((p, idx) => {
                     if (p < 1 || p > meta.pagesData.length) return;
                     const pageData = meta.pagesData[p - 1];
                     if (!pageData?.path) return;
                     const directSrc = cdnUrl('image', pageData.path);
                     lruMapSet(readerNextImgCache, `/g/${gid}/${p}/`, directSrc, 40);
-                    preloadImg(directSrc);
+                    preloadImg(directSrc, idx === 0 ? 'high' : 'low');
                     any = true;
                 });
                 return any;
@@ -5505,7 +5570,7 @@
         lastPreloadedReaderHref = url.pathname;
 
         if (readerNextImgCache.has(url.pathname)) {
-            preloadImg(readerNextImgCache.get(url.pathname));
+            preloadImg(readerNextImgCache.get(url.pathname), 'high');
             return;
         }
 
@@ -5519,7 +5584,7 @@
                 if (!src) return;
                 const absSrc = new URL(src, url.href).href;
                 lruMapSet(readerNextImgCache, url.pathname, absSrc, 40);
-                preloadImg(absSrc);
+                preloadImg(absSrc, 'high');
             })
             .catch(() => {});
     }
@@ -5745,8 +5810,9 @@
         }
 
         trackReaderProgressAndCompletion();
-        imageContainer.querySelectorAll('img').forEach(img => {
+        imageContainer.querySelectorAll('img').forEach((img, idx) => {
             img.decoding = 'async';
+            if (idx === 0 && 'fetchPriority' in img) img.fetchPriority = 'high';
         });
 
         if (!imageContainer.dataset.readerInit) {
@@ -7289,7 +7355,7 @@
             listElement.addEventListener('dragstart', (e) => {
                 const item = e.target.closest('.sse-item');
                 if (!item) return;
-                draggedIndex = parseInt(item.dataset.index);
+                draggedIndex = parseInt(item.dataset.index, 10);
                 item.classList.add('is-dragging');
                 e.dataTransfer.effectAllowed = 'move';
             });
@@ -7299,7 +7365,7 @@
                 const item = e.target.closest('.sse-item');
                 if (item && item !== currentDropTarget) {
                     if (currentDropTarget) currentDropTarget.classList.remove('drag-over');
-                    const targetIndex = parseInt(item.dataset.index);
+                    const targetIndex = parseInt(item.dataset.index, 10);
                     if (targetIndex !== draggedIndex) {
                         item.classList.add('drag-over');
                         currentDropTarget = item;
@@ -7323,7 +7389,7 @@
                 e.preventDefault();
                 e.stopPropagation();
                 if (!currentDropTarget || draggedIndex === null) return;
-                moveSavedItem(draggedIndex, parseInt(currentDropTarget.dataset.index));
+                moveSavedItem(draggedIndex, parseInt(currentDropTarget.dataset.index, 10));
                 draggedIndex = null;
             });
 
@@ -7362,7 +7428,7 @@
                 if (!item) return;
 
                 touchSourceItem = item;
-                draggedIndex = parseInt(item.dataset.index);
+                draggedIndex = parseInt(item.dataset.index, 10);
                 item.classList.add('is-pressing');
 
                 longPressTimer = setTimeout(() => {
@@ -7418,7 +7484,7 @@
 
             listElement.addEventListener('touchend', () => {
                 const from = draggedIndex;
-                const to = (isDragActive && currentDropTarget) ? parseInt(currentDropTarget.dataset.index) : null;
+                const to = (isDragActive && currentDropTarget) ? parseInt(currentDropTarget.dataset.index, 10) : null;
                 cleanupMobileDrag();
                 draggedIndex = null;
                 if (to !== null) moveSavedItem(from, to);
@@ -7571,7 +7637,7 @@
                 renderBar();
             }
         };
-        window.addEventListener('storage', searchStorageHandler);
+        window.addEventListener('storage', searchStorageHandler, { signal: flowSignal });
 
         trigger.onclick = (e) => {
             e.stopPropagation();
@@ -8084,7 +8150,7 @@
     // ==========================================================================
 
     function buildDebugInfo() {
-        const version = (typeof GM_info !== 'undefined' && GM_info?.script?.version) ? GM_info.script.version : '2.0.1-mobile-v51';
+        const version = (typeof GM_info !== 'undefined' && GM_info?.script?.version) ? GM_info.script.version : '2.0.1-mobile-v55';
         return {
             version,
             time: new Date().toISOString(),
@@ -9371,8 +9437,6 @@
         captureNativePagination();
         syncQueueView();
         syncCommentsButton();
-        initGridQuickFilterBar();
-        initContinueShelf();
         if (/^\/g\/\d+\/?$/.test(window.location.pathname)) decorateGalleryTagBlockButtons();
         scan();
         if (window.location.pathname === '/') initPopularShortcut();
@@ -9438,7 +9502,8 @@
                 return;
             }
 
-            if (hasUnsyncedCards()) {
+            const ranScan = hasUnsyncedCards();
+            if (ranScan) {
                 scan();
             } else {
                 initFavoritesPage();
@@ -9459,8 +9524,10 @@
             captureNativePagination();
             if (isQueueView()) syncQueueView();
             syncCommentsButton();
-            initGridQuickFilterBar();
-            initContinueShelf();
+            if (!ranScan) {
+                initGridQuickFilterBar();
+                initContinueShelf();
+            }
 
             if (isReader) {
                 const ic = document.querySelector(SEL.imageContainer);
@@ -9487,7 +9554,7 @@
         let observerPending = false;
         let sawRelevantMutation = false;
         const domObserver = new MutationObserver((mutations) => {
-            for (let i = 0; i < mutations.length; i++) {
+            for (let i = 0; i < mutations.length && !sawRelevantMutation; i++) {
                 const m = mutations[i];
                 if (!m.addedNodes.length) continue;
                 const tgt = m.target instanceof Element ? m.target : null;
@@ -9526,10 +9593,18 @@
     let navGutterObserver = null;
     let navGutterResizeHandler = null;
     let navGutterObservedNav = null;
+    let lastNavGutterKey = '';
 
     function updateNavGutter() {
         const root = document.documentElement;
         if (!root) return;
+        const clearNavGutter = () => {
+            if (lastNavGutterKey === 'off') return;
+            lastNavGutterKey = 'off';
+            root.style.removeProperty('--nf-nav-gutter');
+            root.style.removeProperty('--nf-hamburger-right');
+            root.style.removeProperty('--nf-nav-control-y');
+        };
         const nav = document.querySelector('nav');
         const form = nav?.querySelector('form.search') || nav?.querySelector('form');
         const hamburger = nav?.querySelector('#hamburger');
@@ -9537,18 +9612,14 @@
             ? window.matchMedia('(max-width: 644px)').matches
             : window.innerWidth <= 644;
         if (!nav || !form || !hamburger || !mobileNav) {
-            root.style.removeProperty('--nf-nav-gutter');
-            root.style.removeProperty('--nf-hamburger-right');
-            root.style.removeProperty('--nf-nav-control-y');
+            clearNavGutter();
             return;
         }
         const navRect = nav.getBoundingClientRect();
         const formRect = form.getBoundingClientRect();
         const gutter = navRect.right - formRect.right;
         if (!Number.isFinite(gutter) || gutter < 44 || gutter > 160 || navRect.width < 200) {
-            root.style.removeProperty('--nf-nav-gutter');
-            root.style.removeProperty('--nf-hamburger-right');
-            root.style.removeProperty('--nf-nav-control-y');
+            clearNavGutter();
             return;
         }
         const rootStyle = getComputedStyle(root);
@@ -9559,7 +9630,11 @@
         // nav height grows and (navHeight-touch)/2 would push the hamburger far down.
         const rawControlY = formRect.top - navRect.top;
         const controlY = Math.max(0, Math.min(24, Math.round((Number.isFinite(rawControlY) ? rawControlY : 0) * 10) / 10));
-        root.style.setProperty('--nf-nav-gutter', `${Math.round(gutter)}px`);
+        const gutterPx = Math.round(gutter);
+        const nextKey = `${gutterPx}|${right}|${controlY}`;
+        if (lastNavGutterKey === nextKey) return;
+        lastNavGutterKey = nextKey;
+        root.style.setProperty('--nf-nav-gutter', `${gutterPx}px`);
         root.style.setProperty('--nf-hamburger-right', `${right}px`);
         root.style.setProperty('--nf-nav-control-y', `${controlY}px`);
     }
@@ -9617,7 +9692,6 @@
         step(() => applyBlacklistToAllCards(true));
         step(initGridQuickFilterBar);
         step(initContinueShelf);
-        step(applyGridQuickFilter);
         step(updateAllMarkers);
     }
 
