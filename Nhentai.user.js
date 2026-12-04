@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NHentai Flow
 // @namespace    NEnhanced
-// @version      2.0.1-mobile-v56
+// @version      2.0.1-mobile-v55
 // @description  Flip through gallery pages directly on a card, save galleries to your reading queue, scroll to the next results page, and more. Optimized & mobile-friendly build.
 // @author       ortabinkilng
 // @homepageURL  https://greasyfork.org/en/scripts/608908-nhentai-flow
@@ -55,6 +55,16 @@
         readerEndPrompt: true,
         readerFitMode: 'default',
         readerAutoAdvanceSec: 10,
+        readerPreloadCount: 3,
+        readerLongStrip: false,
+        readerBrightness: 100,
+        enableReaderWakeLock: true,
+        directResumeOnTap: false,
+        showLanguageBadge: true,
+        privacyBlur: false,
+        enableSearchQueryChips: true,
+        enableBackToTop: true,
+        rememberListingScroll: true,
         enableGridQuickFilter: true,
         enableReadHistory: true,
         enableContinueShelf: true,
@@ -68,7 +78,9 @@
         smartNavSwipe: [100, 900, 25],
         readingDailyGoal: [0, 200, 1],
         readingWeeklyGoal: [0, 200, 1],
-        readerAutoAdvanceSec: [3, 60, 1]
+        readerAutoAdvanceSec: [3, 60, 1],
+        readerPreloadCount: [1, 10, 1],
+        readerBrightness: [30, 100, 5]
     };
 
     function numSetting(key) {
@@ -252,6 +264,7 @@
         readHistoryList.unshift(entry);
         saveReadHistoryList();
         bumpContinueShelfVersion();
+        if (typeof checkReadingGoalToast === 'function') checkReadingGoalToast();
         if (typeof updateAllMarkers === 'function') updateAllMarkers(sid);
     }
 
@@ -797,6 +810,10 @@
                 if (status === 'queue' && !isQueued(id)) match = false;
                 else if (status === 'fav' && !favCache.has(String(id))) match = false;
                 else if (status === 'progress' && !(prog && prog.page > 1)) match = false;
+                else if (status === 'completed') {
+                    const tot = prog?.total || getCachedPageCount(id);
+                    if (!(prog && tot > 0 && prog.page >= tot)) match = false;
+                }
                 else if (status === 'unvisited' && (isQueued(id) || favCache.has(String(id)) || (prog && prog.page > 0))) match = false;
                 else if (status === 'known' && !getCachedPageCount(id)) match = false;
             }
@@ -890,6 +907,7 @@
                 <span class="nf-gf-chip ${gridFilterState.status === 'all' ? 'is-active' : ''}" data-status="all">All</span>
                 <span class="nf-gf-chip ${gridFilterState.status === 'unvisited' ? 'is-active' : ''}" data-status="unvisited">Unvisited</span>
                 <span class="nf-gf-chip ${gridFilterState.status === 'progress' ? 'is-active' : ''}" data-status="progress">In Progress</span>
+                <span class="nf-gf-chip ${gridFilterState.status === 'completed' ? 'is-active' : ''}" data-status="completed">Completed</span>
                 <span class="nf-gf-chip ${gridFilterState.status === 'queue' ? 'is-active' : ''}" data-status="queue">In Queue</span>
                 <span class="nf-gf-chip ${gridFilterState.status === 'fav' ? 'is-active' : ''}" data-status="fav">Favorited</span>
                 <span class="nf-gf-chip ${gridFilterState.status === 'known' ? 'is-active' : ''}" data-status="known" title="Only cards with a known page count">Has pages</span>
@@ -1179,6 +1197,7 @@
 
     let lastAppliedNewTab = null;
     let lastAppliedPageCount = null;
+    let lastAppliedLangBadge = null;
 
     function applySettings() {
         const cl = document.body?.classList;
@@ -1197,16 +1216,26 @@
         cl.toggle('nf-reader-fit-height', settings.readerFitMode === 'fit-height');
         cl.toggle('nf-reader-fit-width', settings.readerFitMode === 'fit-width');
         cl.toggle('nf-reader-fit-original', settings.readerFitMode === 'original');
+        cl.toggle('nf-privacy-blur', !!settings.privacyBlur);
+        cl.toggle('nf-lang-badges', !!settings.showLanguageBadge);
         cl.toggle('disable-preview-nav', !settings.previewNav);
         if (typeof syncReaderFitButtons === 'function') syncReaderFitButtons();
         if (typeof syncReaderAutoButtons === 'function') syncReaderAutoButtons();
+        if (typeof syncReaderStripButtons === 'function') syncReaderStripButtons();
+        if (typeof syncReaderDimmer === 'function') syncReaderDimmer();
+        if (isReader && typeof preloadReaderNextPage === 'function') preloadReaderNextPage();
+        if (typeof syncReaderWakeLock === 'function') syncReaderWakeLock();
+        if (typeof syncPrivacyButtons === 'function') syncPrivacyButtons();
+        if (typeof syncBackToTopButton === 'function') syncBackToTopButton();
         if (typeof applyBlacklistToAllCards === 'function') applyBlacklistToAllCards();
         if (lastAppliedNewTab !== newTab) {
             lastAppliedNewTab = newTab;
             syncNewTabLinks();
         }
-        if (lastAppliedPageCount !== pageCount) {
+        const langBadge = !!settings.showLanguageBadge;
+        if (lastAppliedPageCount !== pageCount || lastAppliedLangBadge !== langBadge) {
             lastAppliedPageCount = pageCount;
+            lastAppliedLangBadge = langBadge;
             if (typeof updateAllMarkers === 'function') updateAllMarkers();
         }
         parsedBlacklistCacheKey = null;
@@ -2538,6 +2567,74 @@
         body.nf-is-reader .reader-bar:last-of-type.nf-reader-tools-open { flex-wrap: wrap !important; height: auto !important; padding-bottom: 8px !important; row-gap: 6px; }
         body.nf-is-reader .reader-bar:last-of-type:not(.nf-reader-tools-open) .reader-buttons-right { display: none !important; }
         body.nf-is-reader .reader-bar:last-of-type.nf-reader-tools-open .reader-buttons-right { display: flex !important; flex-wrap: wrap; gap: 6px; justify-content: center; width: 100%; padding-top: 6px; border-top: 1px solid #2e2e2e; }
+        /* --- QOL BUNDLE CSS --- */
+        body.nf-privacy-blur .gallery a.cover img,
+        body.nf-privacy-blur #cover img,
+        body.nf-privacy-blur .queue-item img,
+        body.nf-privacy-blur .nf-cs-cover img,
+        body.nf-privacy-blur .nf-hist-thumb,
+        body.nf-privacy-blur #thumbnail-container img,
+        body.nf-privacy-blur .thumb-container img {
+            filter: blur(16px); transition: filter 0.16s ease;
+        }
+        body.nf-privacy-blur .gallery:hover a.cover img,
+        body.nf-privacy-blur .gallery.touch-active a.cover img,
+        body.nf-privacy-blur #cover:hover img,
+        body.nf-privacy-blur .queue-item:hover img,
+        body.nf-privacy-blur .nf-cs-item:hover .nf-cs-cover img,
+        body.nf-privacy-blur .nf-hist-item:hover .nf-hist-thumb,
+        body.nf-privacy-blur #thumbnail-container .thumb-container:hover img,
+        body.nf-privacy-blur .gallerythumb:hover img {
+            filter: none;
+        }
+        .gallery { position: relative; }
+        .nf-lang-badge {
+            position: absolute; top: 6px; left: 6px; z-index: 65;
+            padding: 2px 5px; border-radius: 3px; background: rgba(15, 15, 15, 0.84);
+            color: #e5e5e5; font-size: 10px; font-weight: 800; letter-spacing: 0.03em;
+            border: 1px solid rgba(255,255,255,0.16); pointer-events: none; line-height: 1.2;
+        }
+        body:not(.nf-lang-badges) .nf-lang-badge { display: none !important; }
+        .nf-lang-badge.lang-en { color: #93c5fd; border-color: rgba(147,197,253,0.35); }
+        .nf-lang-badge.lang-jp { color: #fda4af; border-color: rgba(253,164,175,0.35); }
+        .nf-lang-badge.lang-cn { color: #fde047; border-color: rgba(253,224,71,0.35); }
+        #nf-reader-dimmer {
+            position: fixed; inset: 0; background: #000; pointer-events: none; z-index: 99990;
+            display: none;
+        }
+        .nf-long-strip-img {
+            display: block; max-width: 100%; height: auto; margin: 6px auto 0;
+        }
+        .nf-img-retry-btn {
+            display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+            margin: 24px auto; padding: 12px 18px; border-radius: 8px; border: 1px solid #555;
+            background: #2b2b2b; color: #fff; font-size: 14px; font-weight: 700; cursor: pointer;
+        }
+        .nf-img-retry-btn:hover { background: #3b3b3b; }
+        .btn-reader-strip.is-active { background: #5b26ed !important; color: #fff !important; }
+        .queue-privacy-btn.is-active { background: #ed2553 !important; color: #fff !important; }
+        .nf-search-chips-bar {
+            display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+            max-width: 1180px; margin: 6px auto 8px; padding: 6px 12px;
+        }
+        .nf-sq-chip {
+            display: inline-flex; align-items: center; gap: 5px;
+            background: #252525; border: 1px solid #3c3c3c; border-radius: 999px;
+            padding: 3px 8px 3px 10px; font-size: 12px; color: #e5e5e5;
+        }
+        .nf-sq-chip.is-neg { background: #3b1c22; border-color: #7f1d1d; color: #fecaca; }
+        .nf-sq-flip { background: transparent; border: 0; color: inherit; cursor: pointer; font-size: 12px; font-weight: 600; padding: 0; }
+        .nf-sq-del { background: transparent; border: 0; color: #999; cursor: pointer; font-size: 12px; padding: 0 2px; line-height: 1; }
+        .nf-sq-del:hover { color: #fff; }
+        .nf-back-to-top {
+            position: fixed; left: 16px; bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+            z-index: 154; width: 42px; height: 42px; border-radius: 50%; border: 1px solid #444;
+            background: rgba(26, 26, 26, 0.92); color: #fff; font-size: 15px;
+            display: none; align-items: center; justify-content: center; cursor: pointer;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.45);
+        }
+        .nf-back-to-top.is-visible { display: inline-flex; }
+        .nf-back-to-top:hover { background: #ed2553; border-color: #ed2553; }
         .nf-reader-auto-wrap { display: inline-flex; align-items: center; gap: 4px; margin-right: 5px; }
         .btn-reader-auto.is-playing { background: #166534 !important; color: #fff !important; }
         .nf-reader-auto-sec {
@@ -3330,6 +3427,8 @@
                         <span class="queue-btn-action queue-edit-mode">Delete Mode</span>
                         <span class="queue-btn-action queue-resume-next" title="Resume next in-progress or unread item"><i class="fa fa-play"></i> Resume</span>
                         <a href="/?view=queue" class="queue-btn-action queue-view-full">View Page</a>
+                        <span class="queue-btn-action queue-random-pick" title="Open a random gallery from your queue"><i class="fa fa-dice"></i></span>
+                        <span class="queue-btn-action queue-privacy-btn" title="Toggle thumbnail/cover blur"><i class="fa fa-eye-slash"></i></span>
                         <span class="queue-btn-action queue-history-btn" title="Recently viewed galleries"><i class="fa fa-history"></i></span>
                         <span class="queue-btn-action queue-copy-ids" title="Copy all queued IDs"><i class="fa fa-copy"></i> IDs</span>
                         <span class="queue-btn-action queue-done is-hidden">Save Changes</span>
@@ -3444,6 +3543,34 @@
         const resumeBtn = dock.querySelector('.queue-resume-next');
         if (resumeBtn) {
             resumeBtn.onclick = () => resumeNextFromQueue(filterQueueList(readingQueue, dockFilterQuery, dockFilterStatus));
+        }
+        const randQBtn = dock.querySelector('.queue-random-pick');
+        if (randQBtn) {
+            randQBtn.onclick = () => {
+                if (!readingQueue.length) { showToast('Queue is empty'); return; }
+                const unread = readingQueue.filter(it => {
+                    const p = getReadProgress(it.id);
+                    const tot = p?.total || queueItemPageCount(it);
+                    return !(p && tot > 0 && p.page >= tot);
+                });
+                const pool = unread.length ? unread : readingQueue;
+                const pick = pool[Math.floor(Math.random() * pool.length)];
+                if (!pick) return;
+                const prog = getReadProgress(pick.id);
+                const url = `/g/${pick.id}/${prog && prog.page > 1 ? prog.page : 1}/`;
+                if (settings.openInNewTab) openUrlInNewTab(url, true);
+                else window.location.assign(url);
+            };
+        }
+        const privBtn = dock.querySelector('.queue-privacy-btn');
+        if (privBtn) {
+            privBtn.classList.toggle('is-active', !!settings.privacyBlur);
+            privBtn.onclick = () => {
+                settings.privacyBlur = !settings.privacyBlur;
+                saveSettings();
+                applySettings();
+                showToast(settings.privacyBlur ? 'Privacy blur ON' : 'Privacy blur OFF');
+            };
         }
         const histBtn = dock.querySelector('.queue-history-btn');
         if (histBtn) {
@@ -5177,6 +5304,11 @@
         pageCountBadge.style.display = 'none';
         gallery.appendChild(pageCountBadge);
 
+        const langBadge = document.createElement('div');
+        langBadge.className = 'nf-lang-badge';
+        langBadge.style.display = 'none';
+        gallery.appendChild(langBadge);
+
         const resumeBadge = document.createElement('a');
         resumeBadge.className = 'nf-resume-badge';
         resumeBadge.style.display = 'none';
@@ -5217,6 +5349,40 @@
                     meta = stored;
                     lruMapSet(metaCache, id, stored, META_CACHE_MAX);
                 }
+            }
+            if (settings.showLanguageBadge) {
+                let langCode = '', langCls = '';
+                const rawTags = String(gallery.dataset.tags || '');
+                if (rawTags) {
+                    const tt = rawTags.split(/\s+/);
+                    if (tt.includes('12227')) { langCode = 'EN'; langCls = 'lang-en'; }
+                    else if (tt.includes('6346')) { langCode = 'JP'; langCls = 'lang-jp'; }
+                    else if (tt.includes('29963')) { langCode = 'CN'; langCls = 'lang-cn'; }
+                }
+                if (!langCode && meta && Array.isArray(meta.tags)) {
+                    const lt = meta.tags.find(t => t && t.type === 'language' && t.name !== 'translated');
+                    const lname = String(lt?.name || '').toLowerCase();
+                    if (lname === 'english') { langCode = 'EN'; langCls = 'lang-en'; }
+                    else if (lname === 'japanese') { langCode = 'JP'; langCls = 'lang-jp'; }
+                    else if (lname === 'chinese') { langCode = 'CN'; langCls = 'lang-cn'; }
+                    else if (lname === 'korean') { langCode = 'KR'; langCls = ''; }
+                }
+                if (!langCode) {
+                    const cap = gallery.querySelector(SEL.caption)?.textContent || '';
+                    if (/\[english\]|\benglish\b/i.test(cap)) { langCode = 'EN'; langCls = 'lang-en'; }
+                    else if (/\[chinese\]|\[中文\]|\[漢化\]|\[汉化\]/i.test(cap)) { langCode = 'CN'; langCls = 'lang-cn'; }
+                    else if (/\[japanese\]|\[日本語\]/i.test(cap)) { langCode = 'JP'; langCls = 'lang-jp'; }
+                    else if (/\[korean\]|\[한국어\]/i.test(cap)) { langCode = 'KR'; langCls = ''; }
+                }
+                if (langCode) {
+                    langBadge.className = `nf-lang-badge ${langCls}`.trim();
+                    if (langBadge.textContent !== langCode) langBadge.textContent = langCode;
+                    langBadge.style.display = 'block';
+                } else {
+                    langBadge.style.display = 'none';
+                }
+            } else {
+                langBadge.style.display = 'none';
             }
             const total = getCachedPageCount(id);
             if (!settings.showPageCount || !total) {
@@ -5610,7 +5776,7 @@
         const curMatch = window.location.pathname.match(/^\/g\/(\d+)\/(\d+)\/?$/);
         const preloadImg = (src, priority = 'low') => {
             if (!src || prefetchedUrls.has(src)) return;
-            lruSetAdd(prefetchedUrls, src, 150);
+            lruSetAdd(prefetchedUrls, src, 300);
             const img = new Image();
             img.decoding = 'async';
             if ('fetchPriority' in img) img.fetchPriority = priority;
@@ -5620,10 +5786,14 @@
         if (curMatch) {
             const [, gid, pageStr] = curMatch;
             const curPage = Number(pageStr);
+            const ahead = numSetting('readerPreloadCount');
+            const preloadTargets = [];
+            for (let offset = 1; offset <= ahead; offset++) preloadTargets.push(curPage + offset);
+            preloadTargets.push(curPage - 1);
             const preloadNeighborsFromMeta = (meta) => {
                 if (!meta || !Array.isArray(meta.pagesData)) return false;
                 let any = false;
-                [curPage + 1, curPage + 2, curPage - 1].forEach((p, idx) => {
+                preloadTargets.forEach((p, idx) => {
                     if (p < 1 || p > meta.pagesData.length) return;
                     const pageData = meta.pagesData[p - 1];
                     if (!pageData?.path) return;
@@ -5881,6 +6051,139 @@
         }, sec * 1000);
     }
 
+    let readerWakeLock = null;
+    async function syncReaderWakeLock() {
+        const shouldHold = !!(isReader && settings.enableReaderWakeLock && !document.hidden);
+        if (!shouldHold) {
+            if (readerWakeLock) {
+                try { await readerWakeLock.release(); } catch (_) {}
+                readerWakeLock = null;
+            }
+            return;
+        }
+        if (readerWakeLock || !navigator.wakeLock?.request) return;
+        try {
+            readerWakeLock = await navigator.wakeLock.request('screen');
+            readerWakeLock.addEventListener?.('release', () => { readerWakeLock = null; });
+        } catch (_) {
+            readerWakeLock = null;
+        }
+    }
+
+    function syncReaderDimmer() {
+        let dimmer = document.getElementById('nf-reader-dimmer');
+        const level = numSetting('readerBrightness');
+        if (!isReader || level >= 100) {
+            if (dimmer) dimmer.style.display = 'none';
+            return;
+        }
+        if (!dimmer) {
+            dimmer = document.createElement('div');
+            dimmer.id = 'nf-reader-dimmer';
+            document.body?.appendChild(dimmer);
+        }
+        dimmer.style.opacity = String(Math.max(0, Math.min(0.7, (100 - level) / 100)));
+        dimmer.style.display = 'block';
+    }
+
+    function syncPrivacyButtons() {
+        document.querySelectorAll('.queue-privacy-btn').forEach(btn => {
+            btn.classList.toggle('is-active', !!settings.privacyBlur);
+        });
+    }
+
+    function syncReaderStripButtons() {
+        document.querySelectorAll('.btn-reader-strip').forEach(btn => {
+            btn.classList.toggle('is-active', !!settings.readerLongStrip);
+            btn.innerHTML = settings.readerLongStrip ? '<i class="fa fa-stream"></i> Strip: ON' : '<i class="fa fa-stream"></i> Strip';
+            btn.title = 'Toggle vertical Long-Strip mode (load remaining pages below)';
+        });
+    }
+
+    let longStripObserver = null;
+    function clearReaderLongStrip() {
+        if (longStripObserver) {
+            try { longStripObserver.disconnect(); } catch (_) {}
+            longStripObserver = null;
+        }
+        document.querySelectorAll('.nf-long-strip-img').forEach(el => el.remove());
+    }
+
+    function initReaderLongStrip(imageContainer) {
+        clearReaderLongStrip();
+        if (!isReader || !settings.readerLongStrip || !imageContainer) return;
+        const m = window.location.pathname.match(/^\/g\/(\d+)\/(\d+)\/?$/);
+        if (!m) return;
+        const [, gid, pageStr] = m;
+        const startPage = parseInt(pageStr, 10) || 1;
+        getMeta(gid, false, { wait: true }).then(meta => {
+            if (!isReader || !settings.readerLongStrip || !imageContainer.isConnected) return;
+            if (window.location.pathname !== `/g/${gid}/${startPage}/`) return;
+            if (!meta || !Array.isArray(meta.pagesData) || meta.pagesData.length <= startPage) return;
+            const total = meta.pagesData.length;
+            const frag = document.createDocumentFragment();
+            const imgs = [];
+            for (let p = startPage + 1; p <= total; p++) {
+                const pd = meta.pagesData[p - 1];
+                if (!pd?.path) continue;
+                const im = document.createElement('img');
+                im.className = 'nf-long-strip-img';
+                im.loading = 'lazy';
+                im.decoding = 'async';
+                im.dataset.nfStripPage = String(p);
+                im.alt = `Page ${p}`;
+                im.src = cdnUrl('image', pd.path);
+                frag.appendChild(im);
+                imgs.push(im);
+            }
+            imageContainer.appendChild(frag);
+            if ('IntersectionObserver' in window && imgs.length) {
+                longStripObserver = new IntersectionObserver((entries) => {
+                    entries.forEach(entry => {
+                        if (!entry.isIntersecting) return;
+                        const pg = parseInt(entry.target.dataset.nfStripPage, 10);
+                        if (pg > 0) setReadProgress(gid, pg, total);
+                    });
+                }, { threshold: 0.4 });
+                imgs.forEach(im => longStripObserver.observe(im));
+            }
+        });
+    }
+
+    function attachReaderImageRetry(imageContainer) {
+        const mainImg = imageContainer?.querySelector('img:not(.nf-long-strip-img)');
+        if (!mainImg || mainImg.dataset.nfRetryBound === '1') return;
+        mainImg.dataset.nfRetryBound = '1';
+        mainImg.addEventListener('load', () => {
+            delete mainImg.dataset.nfRetried;
+            imageContainer.querySelectorAll('.nf-img-retry-btn').forEach(b => b.remove());
+        });
+        mainImg.addEventListener('error', () => {
+            if (!mainImg.src) return;
+            if (!mainImg.dataset.nfRetried) {
+                mainImg.dataset.nfRetried = '1';
+                setTimeout(() => {
+                    if (!mainImg.isConnected) return;
+                    const sep = mainImg.src.includes('?') ? '&' : '?';
+                    mainImg.src = `${mainImg.src.replace(/[?&]nf_retry=\d+/, '')}${sep}nf_retry=${Date.now()}`;
+                }, 600);
+                return;
+            }
+            if (imageContainer.querySelector('.nf-img-retry-btn')) return;
+            const retryBtn = document.createElement('button');
+            retryBtn.type = 'button';
+            retryBtn.className = 'nf-img-retry-btn';
+            retryBtn.innerHTML = '<i class="fa fa-redo"></i> Image failed to load — Tap to retry';
+            retryBtn.onclick = (e) => {
+                e.stopPropagation();
+                retryBtn.remove();
+                const sep = mainImg.src.includes('?') ? '&' : '?';
+                mainImg.src = `${mainImg.src.replace(/[?&]nf_retry=\d+/, '')}${sep}nf_retry=${Date.now()}`;
+            };
+            imageContainer.appendChild(retryBtn);
+        });
+    }
+
     function initReaderMode() {
         const imageContainer = document.querySelector(SEL.imageContainer);
         if (!imageContainer) {
@@ -5890,6 +6193,10 @@
         }
 
         trackReaderProgressAndCompletion();
+        syncReaderDimmer();
+        syncReaderWakeLock();
+        attachReaderImageRetry(imageContainer);
+        initReaderLongStrip(imageContainer);
         imageContainer.querySelectorAll('img').forEach((img, idx) => {
             img.decoding = 'async';
             if (idx === 0 && 'fetchPriority' in img) img.fetchPriority = 'high';
@@ -6104,6 +6411,7 @@
 
             document.addEventListener('visibilitychange', () => {
                 if (document.hidden && readerAutoActive) stopReaderAutoAdvance();
+                syncReaderWakeLock();
             });
 
             document.addEventListener('fullscreenchange', () => {
@@ -6171,6 +6479,22 @@
             fitBtn.onclick = cycleReaderFitMode;
             containerRight.insertBefore(fitBtn, containerRight.firstChild);
             syncReaderFitButtons();
+        }
+
+        if (!containerRight.querySelector('.btn-reader-strip')) {
+            const stripBtn = document.createElement('button');
+            stripBtn.type = 'button';
+            stripBtn.className = 'btn btn-unstyled btn-reader-strip';
+            stripBtn.style.marginRight = '5px';
+            stripBtn.onclick = () => {
+                settings.readerLongStrip = !settings.readerLongStrip;
+                saveSettings();
+                applySettings();
+                initReaderLongStrip(document.querySelector(SEL.imageContainer));
+                showToast(settings.readerLongStrip ? 'Long-Strip Mode ON' : 'Long-Strip Mode OFF');
+            };
+            containerRight.insertBefore(stripBtn, containerRight.firstChild);
+            syncReaderStripButtons();
         }
 
         if (!containerRight.querySelector('.nf-reader-auto-wrap')) {
@@ -6859,7 +7183,7 @@
         }
 
         if (!CB.btn || !CB.btn.isConnected) cbCreate();
-        if (CB.shown !== true) { CB.btn.style.display = ''; CB.shown = true; }
+        if (CB.shown !== true) { CB.btn.style.display = ''; CB.shown = true; if (typeof syncBackToTopButton === 'function') syncBackToTopButton(); }
 
         if (CB.list !== list) {
             if (CB.listObs) CB.listObs.disconnect();
@@ -8059,6 +8383,7 @@
                         <button type="button" class="nh-cm-item" data-copy="link">Link</button>
                         <button type="button" class="nh-cm-item" data-copy="title">Title</button>
                         <button type="button" class="nh-cm-item" data-copy="id">ID: ${escHtml(currentTargetId)}</button>
+                        <button type="button" class="nh-cm-item" data-copy="full">Full Info</button>
                     </div>
                 </div>
                 <div class="nh-cm-footer" id="cm-close-hint">
@@ -8106,7 +8431,14 @@
 
             const copyGroup = menuElement.querySelector('#cm-copy');
             const copyButton = copyGroup.querySelector('.nh-cm-parent');
-            const copyValues = { link: currentTargetUrl, title: currentTargetTitle, id: currentTargetId };
+            const copyMeta = currentTargetId ? (metaCache.get(String(currentTargetId)) || metaStoreGet(String(currentTargetId))) : null;
+            const copyTags = copyMeta && Array.isArray(copyMeta.tags) ? copyMeta.tags.map(t => t.name).slice(0, 20).join(', ') : '';
+            const copyValues = {
+                link: currentTargetUrl,
+                title: currentTargetTitle,
+                id: currentTargetId,
+                full: `${currentTargetTitle || `#${currentTargetId}`} (#${currentTargetId})\n${currentTargetUrl}${copyTags ? `\nTags: ${copyTags}` : ''}`
+            };
 
             const closeCopy = () => {
                 copyGroup.classList.remove('is-open');
@@ -9148,6 +9480,9 @@
             ['openInNewTab', 'Open in new tab', 'Open gallery cards and queue items in a new tab instead of navigating away.'],
             ['showTagOverlay', 'Tag overlay', 'Click TAGS on a card to see its tags.'],
             ['showPageCount', 'Page count badge', 'Show page counts on cards. Tap a card once to reveal its controls and load its count.'],
+            ['showLanguageBadge', 'Show language badge on cards (EN/JP/CN)', 'Display a small language badge on cards using built-in tag data.'],
+            ['privacyBlur', 'Privacy thumbnail & reader blur', 'Blur covers and reader pages until you hover or tap them.'],
+            ['directResumeOnTap', 'Direct resume on card tap', 'Tapping an in-progress gallery card jumps straight to your saved page.'],
             ['autoPageCount', 'Auto-load page counts', 'Fetch page counts before you tap a card. Off loads them only after the reveal tap.'],
             ['enableContextMenu', 'Context menu', 'Right-click (or long-press on touch) a card for quick actions.'],
             ['touchPreview', 'Touch preview', 'On touch screens, tap a card to reveal controls and swipe horizontally to flip pages.']
@@ -9166,7 +9501,11 @@
                 ['fit-width', 'Fit Width'],
                 ['original', 'Original Size (1:1)']
             ]},
-            { range: 'readerAutoAdvanceSec', name: 'Reader auto-advance interval', desc: 'Seconds per page when Auto-Advance is active in the reader bar.', fmt: v => `${v}s` }
+            { range: 'readerAutoAdvanceSec', name: 'Reader auto-advance interval', desc: 'Seconds per page when Auto-Advance is active in the reader bar.', fmt: v => `${v}s` },
+            { range: 'readerPreloadCount', name: 'Reader preload pages ahead', desc: 'How many upcoming pages to preload in the background while reading.', fmt: v => `${v} pg` },
+            ['readerLongStrip', 'Vertical Long-Strip mode', 'Stack remaining pages vertically inside the reader so you can scroll straight through.'],
+            ['enableReaderWakeLock', 'Keep screen awake while reading', 'Prevent your phone screen from dimming or locking on reader pages.'],
+            { range: 'readerBrightness', name: 'Reader screen brightness', desc: 'Dim white manga pages below your device minimum brightness at night.', fmt: v => `${v}%` }
         ]},
         { title: 'Tools', items: [
             ['enableQueue', 'Reading queue', 'Add galleries to a queue and read them in order.'],
@@ -9175,6 +9514,9 @@
             ['enableReadHistory', 'Recently viewed log', 'Keep a local log of recently opened galleries accessible from the queue dock.'],
             { toggle: 'enableContinueShelf', depends: 'enableReadProgress', name: 'Continue reading shelf', desc: 'Show a compact row of in-progress galleries above listing grids.' },
             ['enableGridQuickFilter', 'Grid instant quick-filter bar', 'Show a compact filter bar above listing grids to filter loaded cards by keyword, pages, or status.'],
+            ['enableSearchQueryChips', 'Search query tag chips', 'Show tappable include/exclude/remove tag chips on search result pages.'],
+            ['enableBackToTop', 'Floating Back to Top button', 'Show a quick scroll-to-top button after scrolling down listing pages.'],
+            ['rememberListingScroll', 'Remember scroll position on Back', 'Restore your scroll spot when returning to listing or search pages.'],
             ['enableTagSelect', 'Tag Select', 'Build a search by clicking tags on a gallery page.'],
             ['enableSavedSearch', 'Saved searches', 'Keep favorite searches one click away under the search bar.'],
             ['enableBlacklist', 'Card blacklist filter', 'Dim or hide gallery cards matching blocked words or tags (supports artist:name, tag:name, title:word).'],
@@ -9570,8 +9912,12 @@
         hoveredGallery = null;
         tagSelectLastAppliedQuery = '';
         runRouteCleanups();
+        clearReaderLongStrip();
+        syncReaderDimmer();
+        syncReaderWakeLock();
+        lastRestoredScrollKey = '';
         document.querySelectorAll('.reader-bar.nf-reader-tools-open').forEach(el => el.classList.remove('nf-reader-tools-open'));
-        document.querySelectorAll('.btn-next-queue, .btn-random-fav, .btn-copy-page-link, .nf-reader-jump, .btn-reader-fit, .nf-reader-auto-wrap, .nf-reader-menu-toggle, .btn-tag-selector, .btn-tag-search, .btn-tag-blacklist, .btn-resume-read, .btn-queue-add, #nf-reader-end-prompt').forEach(el => el.remove());
+        document.querySelectorAll('.btn-next-queue, .btn-random-fav, .btn-copy-page-link, .nf-reader-jump, .btn-reader-fit, .btn-reader-strip, .nf-reader-auto-wrap, .nf-reader-menu-toggle, .btn-tag-selector, .btn-tag-search, .btn-tag-blacklist, .btn-resume-read, .btn-queue-add, #nf-reader-end-prompt').forEach(el => el.remove());
         readerDirty = true;
         lastPreloadedReaderHref = '';
         if (document.body.classList.contains('nf-reader-theater')) setReaderTheater(false);
@@ -9642,12 +9988,145 @@
         }
     }
 
+    function checkReadingGoalToast() {
+        const dailyGoal = Math.max(0, parseInt(settings.readingDailyGoal, 10) || 0);
+        const weeklyGoal = Math.max(0, parseInt(settings.readingWeeklyGoal, 10) || 0);
+        if (!dailyGoal && !weeklyGoal) return;
+        const stats = computeReadingStats();
+        const now = new Date();
+        const dayKey = `nf_goal_day_${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
+        const weekKey = `nf_goal_week_${now.getFullYear()}-${Math.ceil((now.getDate() + 6 - now.getDay()) / 7)}-${now.getMonth()}`;
+        try {
+            if (dailyGoal > 0 && stats.todayCount >= dailyGoal && !sessionStorage.getItem(dayKey)) {
+                sessionStorage.setItem(dayKey, '1');
+                showToast(`Daily reading goal reached (${stats.todayCount}/${dailyGoal})!`);
+            } else if (weeklyGoal > 0 && stats.weekCount >= weeklyGoal && !sessionStorage.getItem(weekKey)) {
+                sessionStorage.setItem(weekKey, '1');
+                showToast(`Weekly reading goal reached (${stats.weekCount}/${weeklyGoal})!`);
+            }
+        } catch (_) {}
+    }
+
+    function initSearchQueryChips() {
+        const existing = document.getElementById('nf-search-chips-bar');
+        if (!settings.enableSearchQueryChips || !window.location.pathname.startsWith('/search')) {
+            if (existing) existing.remove();
+            return;
+        }
+        const q = (new URLSearchParams(window.location.search).get('q') || '').trim();
+        if (!q) {
+            if (existing) existing.remove();
+            return;
+        }
+        const tokens = q.match(/-?(?:\w+:)?(?:"[^"]*"|\S+)/g) || [];
+        if (!tokens.length) {
+            if (existing) existing.remove();
+            return;
+        }
+        const anchor = document.getElementById('nf-continue-shelf')
+            || document.getElementById('nf-grid-filter-bar')
+            || document.querySelector('#content .index-container:not(.index-popular)');
+        if (!anchor || !anchor.parentNode) return;
+
+        const bar = existing || document.createElement('div');
+        bar.id = 'nf-search-chips-bar';
+        bar.className = 'nf-search-chips-bar';
+        const key = q;
+        if (bar.dataset.qKey !== key) {
+            bar.dataset.qKey = key;
+            bar.innerHTML = tokens.map((tok, i) => {
+                const isNeg = tok.startsWith('-');
+                return `<span class="nf-sq-chip${isNeg ? ' is-neg' : ''}" data-idx="${i}"><button type="button" class="nf-sq-flip" title="Click to toggle include/exclude">${escHtml(tok)}</button><button type="button" class="nf-sq-del" title="Remove term" aria-label="Remove">&times;</button></span>`;
+            }).join('');
+            bar.onclick = (e) => {
+                const chip = e.target.closest('.nf-sq-chip');
+                if (!chip) return;
+                const idx = parseInt(chip.dataset.idx, 10);
+                if (!Number.isFinite(idx)) return;
+                const next = tokens.slice();
+                if (e.target.closest('.nf-sq-del')) {
+                    next.splice(idx, 1);
+                } else if (e.target.closest('.nf-sq-flip')) {
+                    const cur = next[idx];
+                    next[idx] = cur.startsWith('-') ? cur.slice(1) : `-${cur}`;
+                } else {
+                    return;
+                }
+                const nextQ = next.join(' ').trim();
+                window.location.assign(nextQ ? `/search/?q=${encodeURIComponent(nextQ)}` : '/');
+            };
+        }
+        if (!bar.isConnected) {
+            anchor.parentNode.insertBefore(bar, anchor);
+        }
+    }
+
+    let backToTopBtn = null;
+    let listingScrollInit = false;
+    let scrollSaveTimer = null;
+    let lastRestoredScrollKey = '';
+    let pendingScrollRestore = false;
+
+    function syncBackToTopButton() {
+        if (!backToTopBtn) return;
+        const show = !!settings.enableBackToTop && !isReader && !CB.shown && window.scrollY > 600;
+        backToTopBtn.classList.toggle('is-visible', show);
+    }
+
+    function restoreListingScrollIfAny() {
+        if (!pendingScrollRestore || !settings.rememberListingScroll || isReader || /^\/g\/\d+/.test(window.location.pathname)) return;
+        const key = `nf_scroll_${window.location.pathname}${window.location.search}`;
+        if (lastRestoredScrollKey === key) return;
+        try {
+            const raw = sessionStorage.getItem(key);
+            if (!raw) return;
+            const y = parseInt(raw, 10);
+            if (Number.isFinite(y) && y > 120) {
+                lastRestoredScrollKey = key;
+                pendingScrollRestore = false;
+                setTimeout(() => {
+                    if (!isReader && window.scrollY < 80) window.scrollTo({ top: y, behavior: 'auto' });
+                }, 90);
+            }
+        } catch (_) {}
+    }
+
+    function initListingEnhancements() {
+        if (!listingScrollInit) {
+            listingScrollInit = true;
+            backToTopBtn = document.createElement('button');
+            backToTopBtn.type = 'button';
+            backToTopBtn.className = 'nf-back-to-top';
+            backToTopBtn.title = 'Back to top';
+            backToTopBtn.setAttribute('aria-label', 'Back to top');
+            backToTopBtn.innerHTML = '<i class="fa fa-arrow-up"></i>';
+            backToTopBtn.onclick = () => window.scrollTo({ top: 0, behavior: 'smooth' });
+            document.body?.appendChild(backToTopBtn);
+
+            window.addEventListener('scroll', () => {
+                syncBackToTopButton();
+                if (!settings.rememberListingScroll || isReader || /^\/g\/\d+/.test(window.location.pathname)) return;
+                clearTimeout(scrollSaveTimer);
+                scrollSaveTimer = setTimeout(() => {
+                    try {
+                        const key = `nf_scroll_${window.location.pathname}${window.location.search}`;
+                        sessionStorage.setItem(key, String(Math.round(window.scrollY)));
+                    } catch (_) {}
+                }, 200);
+            }, { passive: true });
+        }
+        syncBackToTopButton();
+        restoreListingScrollIfAny();
+    }
+
     function runRouteInit() {
         captureNativePagination();
         syncQueueView();
         syncCommentsButton();
         if (/^\/g\/\d+\/?$/.test(window.location.pathname)) decorateGalleryTagBlockButtons();
         scan();
+        initSearchQueryChips();
+        initListingEnhancements();
         if (window.location.pathname === '/') initPopularShortcut();
     }
 
@@ -9697,7 +10176,8 @@
                 return result;
             };
         });
-        window.addEventListener('popstate', () => setTimeout(onRouteChanged, 0));
+        window.addEventListener('popstate', () => { pendingScrollRestore = true; setTimeout(onRouteChanged, 0); });
+        window.addEventListener('pageshow', (e) => { if (e.persisted) { pendingScrollRestore = true; restoreListingScrollIfAny(); } });
         window.addEventListener('hashchange', () => setTimeout(onRouteChanged, 0));
         if (window.navigation && typeof window.navigation.addEventListener === 'function') {
             window.navigation.addEventListener('navigate', () => setTimeout(onRouteChanged, 0));
@@ -9744,10 +10224,11 @@
                 const needCopyLink = !document.querySelector('.btn-copy-page-link');
                 const needJump = !document.querySelector('.nf-reader-jump');
                 const needFit = !document.querySelector('.btn-reader-fit');
+                const needStrip = !document.querySelector('.btn-reader-strip');
                 const needAuto = !document.querySelector('.nf-reader-auto-wrap');
                 const needToolsBtn = !document.querySelector('.nf-reader-menu-toggle');
                 const needRandomFav = !!document.querySelector(SEL.favoritesLink) && !document.querySelector('.btn-random-fav');
-                if (readerDirty || needRandomFav || needNextQueue || needCopyLink || needJump || needFit || needAuto || needToolsBtn || (ic && !ic.dataset.readerInit)) initReaderMode();
+                if (readerDirty || needRandomFav || needNextQueue || needCopyLink || needJump || needFit || needStrip || needAuto || needToolsBtn || (ic && !ic.dataset.readerInit)) initReaderMode();
             } else if (/^\/g\/\d+\/?$/.test(window.location.pathname) && getGalleryButtonsContainer()) {
                 const gid = window.location.pathname.match(/^\/g\/(\d+)/)?.[1];
                 const prog = settings.enableReadProgress && gid ? getReadProgress(gid) : null;
@@ -10192,14 +10673,32 @@
                 }
             }
 
-            if (settings.openInNewTab && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+            if ((settings.openInNewTab || settings.directResumeOnTap) && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
                 const cardLink = target.closest(`${SEL.gallery} ${SEL.cover}, .queue-item a.cover-link`);
                 if (cardLink && !target.closest('.tag-trigger, .tag-popup, .queue-trigger, .queue-remove, .hotzone, .seek-container, .remove-button, .nf-resume-badge, .nf-q-top-btn, .nf-q-card-top-btn, .nf-q-card-pin-btn, .nf-q-card-move-btn, .nf-q-pin-btn')) {
-                    if (cardLink.getAttribute('target') !== '_blank') {
-                        cardLink.setAttribute('target', '_blank');
-                        cardLink.setAttribute('rel', 'noopener noreferrer');
+                    if (settings.directResumeOnTap) {
+                        const gal = cardLink.closest(SEL.gallery);
+                        const gid = gal?.dataset?.gid || cardLink.getAttribute('href')?.match(/\/g\/(\d+)/)?.[1] || '';
+                        const prog = gid && settings.enableReadProgress ? getReadProgress(gid) : null;
+                        if (prog && prog.page > 1) {
+                            const resumeHref = `/g/${gid}/${prog.page}/`;
+                            if (settings.openInNewTab) {
+                                stopEvent(e);
+                                openUrlInNewTab(resumeHref, true);
+                            } else {
+                                stopEvent(e);
+                                window.location.assign(resumeHref);
+                            }
+                            return;
+                        }
                     }
-                    e.stopPropagation();
+                    if (settings.openInNewTab) {
+                        if (cardLink.getAttribute('target') !== '_blank') {
+                            cardLink.setAttribute('target', '_blank');
+                            cardLink.setAttribute('rel', 'noopener noreferrer');
+                        }
+                        e.stopPropagation();
+                    }
                 }
             }
         }, true);
