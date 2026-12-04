@@ -52,8 +52,9 @@
         readerDoubleTapTheater: true,
         readerTapDirection: 'ltr',
         readerSingleTapTheaterToggle: false,
-        readerAutoHideButtons: false,
         readerEndPrompt: true,
+        readerFitMode: 'default',
+        readerAutoAdvanceSec: 10,
         enableGridQuickFilter: true,
         enableReadHistory: true,
         enableContinueShelf: true,
@@ -66,7 +67,8 @@
         smartNavScroll: [300, 6000, 100],
         smartNavSwipe: [100, 900, 25],
         readingDailyGoal: [0, 200, 1],
-        readingWeeklyGoal: [0, 200, 1]
+        readingWeeklyGoal: [0, 200, 1],
+        readerAutoAdvanceSec: [3, 60, 1]
     };
 
     function numSetting(key) {
@@ -92,7 +94,8 @@
 
     const ENUM_SETTINGS = {
         blacklistMode: new Set(['dim', 'hide']),
-        readerTapDirection: new Set(['ltr', 'rtl'])
+        readerTapDirection: new Set(['ltr', 'rtl']),
+        readerFitMode: new Set(['default', 'fit-height', 'fit-width', 'original'])
     };
 
     function loadSettings(stored) {
@@ -743,7 +746,8 @@
         keyword: '',
         status: 'all',
         minPages: '',
-        maxPages: ''
+        maxPages: '',
+        sort: 'default'
     };
 
     function applyGridQuickFilter() {
@@ -757,10 +761,23 @@
         const maxP = parseInt(gridFilterState.maxPages, 10);
         const hasMin = Number.isFinite(minP) && minP > 0;
         const hasMax = Number.isFinite(maxP) && maxP > 0;
+        const sortMode = gridFilterState.sort || 'default';
         const isFiltering = !!(kw || status !== 'all' || hasMin || hasMax);
 
+        const byContainer = new Map();
         let visibleCount = 0;
         cards.forEach(card => {
+            const parent = card.parentElement;
+            if (parent) {
+                let arr = byContainer.get(parent);
+                if (!arr) { arr = []; byContainer.set(parent, arr); }
+                if (card.dataset.nfOrigIdx === undefined) {
+                    const seq = parseInt(parent.dataset.nfOrigSeq || '0', 10) || 0;
+                    card.dataset.nfOrigIdx = String(seq);
+                    parent.dataset.nfOrigSeq = String(seq + 1);
+                }
+                arr.push(card);
+            }
             if (!isFiltering) {
                 if (card.classList.contains('nf-gf-hidden')) card.classList.remove('nf-gf-hidden');
                 visibleCount++;
@@ -798,6 +815,42 @@
                 card.classList.toggle('nf-gf-hidden', shouldHide);
             }
             if (match) visibleCount++;
+        });
+
+        byContainer.forEach((arr, parent) => {
+            if (arr.length < 2) return;
+            if (sortMode === 'default' && parent.dataset.nfSorted !== '1') return;
+            const sorted = arr.slice();
+            const getCardId = (c) => c.dataset.gid || c.querySelector(SEL.cover)?.href?.match(/\/g\/(\d+)/)?.[1] || '';
+            if (sortMode === 'pages-desc' || sortMode === 'pages-asc') {
+                const desc = sortMode === 'pages-desc';
+                sorted.sort((a, b) => {
+                    const pa = getCachedPageCount(getCardId(a)) || 0;
+                    const pb = getCachedPageCount(getCardId(b)) || 0;
+                    if (pa === 0 && pb === 0) return Number(a.dataset.nfOrigIdx) - Number(b.dataset.nfOrigIdx);
+                    if (pa === 0) return 1;
+                    if (pb === 0) return -1;
+                    return desc ? (pb - pa) : (pa - pb);
+                });
+            } else if (sortMode === 'unread') {
+                sorted.sort((a, b) => {
+                    const idA = getCardId(a), idB = getCardId(b);
+                    const visA = (idA && (readHistorySet.has(idA) || !!getReadProgress(idA))) ? 1 : 0;
+                    const visB = (idB && (readHistorySet.has(idB) || !!getReadProgress(idB))) ? 1 : 0;
+                    if (visA !== visB) return visA - visB;
+                    return Number(a.dataset.nfOrigIdx) - Number(b.dataset.nfOrigIdx);
+                });
+            } else {
+                sorted.sort((a, b) => Number(a.dataset.nfOrigIdx) - Number(b.dataset.nfOrigIdx));
+            }
+            const changed = sorted.some((c, idx) => c !== arr[idx]);
+            if (changed) {
+                const frag = document.createDocumentFragment();
+                sorted.forEach(c => frag.appendChild(c));
+                parent.appendChild(frag);
+            }
+            if (sortMode === 'default') delete parent.dataset.nfSorted;
+            else parent.dataset.nfSorted = '1';
         });
 
         if (bar) {
@@ -842,6 +895,12 @@
                 <span class="nf-gf-chip ${gridFilterState.status === 'known' ? 'is-active' : ''}" data-status="known" title="Only cards with a known page count">Has pages</span>
                 <input type="number" min="1" class="nf-gf-pages" data-bound="min" placeholder="Min pg" title="Minimum page count (uses cached metadata)" value="${escHtml(gridFilterState.minPages)}">
                 <input type="number" min="1" class="nf-gf-pages" data-bound="max" placeholder="Max pg" title="Maximum page count (uses cached metadata)" value="${escHtml(gridFilterState.maxPages)}">
+                <select class="nf-gf-sort" aria-label="Sort loaded cards" title="Sort loaded cards">
+                    <option value="default">Sort: Default</option>
+                    <option value="pages-desc">Pages: High → Low</option>
+                    <option value="pages-asc">Pages: Low → High</option>
+                    <option value="unread">Unread First</option>
+                </select>
                 <button type="button" class="nf-gf-reset" title="Clear all quick filters">Reset</button>
                 <span class="nf-gf-count"></span>
             </div>
@@ -874,13 +933,24 @@
                 applyGridQuickFilter();
             };
         });
+        const sortSelect = bar.querySelector('.nf-gf-sort');
+        if (sortSelect) {
+            sortSelect.value = gridFilterState.sort || 'default';
+            sortSelect.addEventListener('change', () => {
+                clearTimeout(gridFilterTimer);
+                gridFilterState.sort = sortSelect.value || 'default';
+                applyGridQuickFilter();
+            });
+        }
         bar.querySelector('.nf-gf-reset').onclick = () => {
             clearTimeout(gridFilterTimer);
             gridFilterState.keyword = '';
             gridFilterState.status = 'all';
             gridFilterState.minPages = '';
             gridFilterState.maxPages = '';
+            gridFilterState.sort = 'default';
             kwInput.value = '';
+            if (sortSelect) sortSelect.value = 'default';
             bar.querySelectorAll('.nf-gf-pages').forEach(inp => { inp.value = ''; });
             bar.querySelectorAll('.nf-gf-chip[data-status]').forEach(c => c.classList.toggle('is-active', c.dataset.status === 'all'));
             applyGridQuickFilter();
@@ -1124,9 +1194,12 @@
         cl.toggle('f-saved-search', !!settings.enableSavedSearch);
         cl.toggle('f-read-progress', !!settings.enableReadProgress);
         cl.toggle('f-page-count', pageCount);
-        cl.toggle('f-reader-autohide', !!settings.readerAutoHideButtons);
+        cl.toggle('nf-reader-fit-height', settings.readerFitMode === 'fit-height');
+        cl.toggle('nf-reader-fit-width', settings.readerFitMode === 'fit-width');
+        cl.toggle('nf-reader-fit-original', settings.readerFitMode === 'original');
         cl.toggle('disable-preview-nav', !settings.previewNav);
-        if (typeof syncReaderAutoHideState === 'function') syncReaderAutoHideState();
+        if (typeof syncReaderFitButtons === 'function') syncReaderFitButtons();
+        if (typeof syncReaderAutoButtons === 'function') syncReaderAutoButtons();
         if (typeof applyBlacklistToAllCards === 'function') applyBlacklistToAllCards();
         if (lastAppliedNewTab !== newTab) {
             lastAppliedNewTab = newTab;
@@ -1443,7 +1516,6 @@
             isReader = currentlyReader;
             document.body.dataset.checked = "true";
             initQueueWidget();
-            if (typeof syncReaderAutoHideState === 'function') syncReaderAutoHideState();
         }
     }
 
@@ -1617,44 +1689,8 @@
         body.nf-reader-theater #image-container img {
             max-width: 100% !important; max-height: 100dvh !important; width: auto !important; height: auto !important; object-fit: contain;
         }
-        .reader-bar:last-of-type .reader-buttons-right .zoom-buttons, .reader-bar:last-of-type .reader-buttons-right .reader-settings { display: none !important; }
-        body.nf-is-reader.f-reader-autohide .reader-buttons-right,
-        body.nf-is-reader.f-reader-autohide .queue-dock,
-        body.nf-is-reader.f-reader-autohide #nf-settings-btn[data-nf-fallback="1"] {
-            transition: opacity 0.25s ease;
-        }
-        body.nf-is-reader.f-reader-autohide .reader-bar {
-            transition: background 0.25s ease, box-shadow 0.25s ease, border-color 0.25s ease;
-        }
-        body.nf-is-reader.f-reader-autohide.nf-reader-ui-hidden .reader-bar {
-            background: transparent !important;
-            box-shadow: none !important;
-            border-color: transparent !important;
-        }
-        body.nf-is-reader.f-reader-autohide.nf-reader-ui-hidden .reader-buttons-right,
-        body.nf-is-reader.f-reader-autohide.nf-reader-ui-hidden .queue-dock,
-        body.nf-is-reader.f-reader-autohide.nf-reader-ui-hidden #nf-settings-btn[data-nf-fallback="1"] {
-            opacity: 0 !important;
-            pointer-events: none !important;
-        }
-        body.nf-is-reader.f-reader-autohide.nf-reader-ui-hidden .reader-bar:hover,
-        body.nf-is-reader.f-reader-autohide.nf-reader-ui-hidden .reader-bar:focus-within,
-        body.nf-is-reader.f-reader-autohide.nf-reader-ui-hidden .queue-dock:hover,
-        body.nf-is-reader.f-reader-autohide.nf-reader-ui-hidden .queue-dock:focus-within {
-            background: revert !important;
-            box-shadow: revert !important;
-            border-color: revert !important;
-        }
-        body.nf-is-reader.f-reader-autohide.nf-reader-ui-hidden .reader-bar:hover .reader-buttons-right,
-        body.nf-is-reader.f-reader-autohide.nf-reader-ui-hidden .reader-bar:focus-within .reader-buttons-right {
-            opacity: 1 !important;
-            pointer-events: auto !important;
-        }
+        .reader-bar .zoom-buttons, .reader-bar .reader-buttons-right .zoom-buttons, .reader-bar:last-of-type .reader-buttons-right .reader-settings { display: none !important; }
         @media (max-width: 600px) {
-            .reader-bar:last-of-type { flex-wrap: wrap !important; height: auto !important; padding-bottom: 8px !important; row-gap: 6px; column-gap: 8px; }
-            .reader-bar:last-of-type .reader-buttons-left { order: 1; flex: 0 0 auto; align-self: center; }
-            .reader-bar:last-of-type .reader-pagination { order: 2; position: static !important; left: auto !important; transform: none !important; flex: 1 1 auto; min-width: 0; justify-content: center; align-self: center; }
-            .reader-bar:last-of-type .reader-buttons-right { order: 3; flex: 1 1 100% !important; width: auto !important; align-self: center; justify-content: center !important; padding-top: 6px; gap: 6px; flex-wrap: wrap; }
             .reader-bar:last-of-type .reader-buttons-right .btn { background: #4d4d4d; border-radius: 5px; min-height: 38px; padding: 6px 12px; display: inline-flex; align-items: center; gap: 5px; margin-right: 0 !important; }
         }
 
@@ -1767,6 +1803,8 @@
         .btn-tag-selector.is-active { background: #3d643f !important; color: #fff !important; }
         .btn-tag-search { background: #ed2553 !important; color: #fff !important; }
         .btn-tag-search:hover { background: #ff3b6a !important; }
+        .btn-tag-blacklist { background: #7f1d1d !important; color: #fff !important; }
+        .btn-tag-blacklist:hover { background: #991b1b !important; }
         #tags .tag-selected,
         #info .tag-selected,
         .tag-container .tag-selected,
@@ -1777,7 +1815,8 @@
         .tags-selecting-mode a:not(.tag-selected):not([href*="q=pages"]) { opacity: .45; }
         body:not(.f-queue) .btn-queue-add, body:not(.f-queue) .btn-next-queue { display: none !important; }
         body:not(.f-tag-select) .btn-tag-selector,
-        body:not(.f-tag-select) .btn-tag-search { display: none !important; }
+        body:not(.f-tag-select) .btn-tag-search,
+        body:not(.f-tag-select) .btn-tag-blacklist { display: none !important; }
         body.tag-select-active #info > :not(#tags):not(.buttons):not(.btn-group):not(.tag-container):not(:has(#tags)):not(:has(.buttons)):not(:has(.btn-group)):not(:has(.tag-container)):not(:has(.btn-tag-selector)),
         body.tag-select-active #info-block > :not(#info):not(#tags):not(.buttons):not(.btn-group):not(.tag-container):not(:has(#tags)):not(:has(.buttons)):not(:has(.btn-group)):not(:has(.tag-container)):not(:has(.btn-tag-selector)),
         body.tag-select-active #cover { display: none !important; }
@@ -2124,6 +2163,10 @@
             width: 66px; height: 30px; padding: 0 6px; background: #262626; border: 1px solid #383838;
             border-radius: 4px; color: #eaeaea; font-size: 12px; text-align: center;
         }
+        .nf-gf-sort {
+            height: 30px; padding: 0 8px; background: #262626; border: 1px solid #383838;
+            border-radius: 4px; color: #eaeaea; font-size: 12px; font-weight: 600; cursor: pointer;
+        }
         .nf-gf-count { font-size: 11px; color: #8c8c8c; font-weight: 600; white-space: nowrap; }
         .gallery.nf-gf-hidden { display: none !important; }
         @media (max-width: 600px) {
@@ -2239,16 +2282,17 @@
         .nf-reader-end-prompt {
             position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom, 0px));
             transform: translateX(-50%); z-index: 99996;
-            width: min(460px, calc(100vw - 24px));
+            width: min(460px, calc(100vw - 24px)); box-sizing: border-box;
             background: rgba(24, 24, 24, 0.96); border: 1px solid #3d3d3d; border-radius: 10px;
             box-shadow: 0 12px 32px rgba(0,0,0,0.75); padding: 12px 14px; color: #eaeaea;
             display: flex; flex-direction: column; gap: 10px;
             animation: nf-range-appear 0.2s ease-out;
         }
-        .nf-rep-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+        .nf-rep-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-width: 0; }
+        .nf-rep-head > div { flex: 1 1 auto; min-width: 0; }
         .nf-rep-title { font-size: 13px; font-weight: 800; color: #fff; display: flex; align-items: center; gap: 6px; }
-        .nf-rep-sub { font-size: 12px; color: #aaa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .nf-rep-close { background: transparent; border: none; color: #888; cursor: pointer; font-size: 14px; padding: 4px; }
+        .nf-rep-sub { font-size: 12px; color: #aaa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+        .nf-rep-close { flex: 0 0 auto; background: transparent; border: none; color: #888; cursor: pointer; font-size: 14px; padding: 4px; }
         .nf-rep-actions { display: flex; flex-wrap: wrap; gap: 6px; }
         .nf-rep-btn {
             flex: 1 1 auto; min-height: 36px; padding: 7px 10px; border-radius: 5px; border: none;
@@ -2307,7 +2351,6 @@
             --nf-sal: env(safe-area-inset-left, 0px);
             --nf-sar: env(safe-area-inset-right, 0px);
             --nf-touch: 44px;
-            --nf-reader-bar-h: 108px;
             /* Measured from the live nav so the hamburger stays centered if the
                site changes its native gutter width. */
             --nf-nav-gutter: 76px;
@@ -2353,7 +2396,7 @@
             .nf-grid-filter-input-wrap { flex: 1 1 100%; }
             .nf-grid-filter-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; width: 100%; }
             .nf-gf-chip, .nf-gf-reset { flex: none; min-height: 44px; padding: 8px 12px; }
-            .nf-gf-pages { flex: none; min-height: 44px; height: 44px; }
+            .nf-gf-pages, .nf-gf-sort { flex: none; min-height: 44px; height: 44px; }
             .nf-grid-filter-clear { width: 44px; height: 44px; right: 0; }
             .nf-gf-count { flex: none; margin-left: auto; }
 
@@ -2434,17 +2477,34 @@
             }
 
             body.nf-is-reader:not(.nf-reader-theater) .reader-bar:last-of-type {
-                position: fixed; left: 0; right: 0; bottom: 0; z-index: 99994;
-                display: flex; flex-wrap: wrap; align-items: center; row-gap: 6px; column-gap: 8px;
-                justify-content: flex-start; padding: 6px 8px calc(6px + var(--nf-sab)) !important;
-                background: rgba(20,20,20,.94); border-top: 1px solid #333;
+                position: relative;
+                display: flex; flex-wrap: wrap; align-items: center; row-gap: 0; column-gap: 8px;
+                justify-content: flex-start;
             }
             body.nf-is-reader:not(.nf-reader-theater) .reader-bar:last-of-type .reader-buttons-left { order: 1; flex: 0 0 auto; align-self: center; }
             body.nf-is-reader:not(.nf-reader-theater) .reader-bar:last-of-type .reader-pagination { order: 2; position: static !important; left: auto !important; transform: none !important; flex: 1 1 auto; min-width: 0; justify-content: center; align-self: center; }
-            body.nf-is-reader:not(.nf-reader-theater) .reader-bar:last-of-type .reader-buttons-right { order: 3; flex: 1 1 100% !important; width: auto !important; align-self: center; justify-content: center !important; padding-top: 2px; gap: 6px; flex-wrap: wrap; }
-            body.nf-is-reader:not(.nf-reader-theater) #image-container { padding-bottom: calc(var(--nf-reader-bar-h) + 8px); }
+            body.nf-is-reader:not(.nf-reader-theater) .reader-bar:last-of-type .nf-reader-menu-toggle {
+                order: 3; flex: 0 0 auto; align-self: center;
+                display: inline-flex; align-items: center; justify-content: center;
+                min-width: 36px; min-height: 0; padding: 6px 10px;
+                border-radius: 6px; background: transparent; color: #eaeaea; font-size: 15px; cursor: pointer;
+            }
+            body.nf-is-reader:not(.nf-reader-theater) .reader-bar:last-of-type .nf-reader-menu-toggle.is-open {
+                background: #2f2f2f; color: #fff;
+            }
+            body.nf-is-reader:not(.nf-reader-theater) .reader-bar:last-of-type .nf-reader-menu-toggle.has-auto {
+                color: #4ade80;
+            }
+            body.nf-is-reader:not(.nf-reader-theater) .reader-bar:last-of-type .reader-buttons-right {
+                order: 4; flex: 1 1 100% !important; width: auto !important; align-self: center;
+                justify-content: center !important; padding-top: 6px; border-top: 1px solid #2e2e2e;
+                gap: 6px; flex-wrap: wrap; display: none !important;
+            }
+            body.nf-is-reader:not(.nf-reader-theater) .reader-bar:last-of-type.nf-reader-tools-open .reader-buttons-right {
+                display: flex !important;
+            }
+
             .reader-bar:last-of-type .reader-buttons-right .btn { min-width: 44px; min-height: 44px; }
-            body.nf-is-reader.f-reader-autohide.nf-reader-ui-hidden .reader-bar:last-of-type { transform: translateY(100%); }
             .nf-reader-jump { display: inline-flex; align-items: center; gap: 4px; }
             .nf-reader-jump input {
                 width: 64px; height: 44px; min-height: 44px; border-radius: 5px; border: 1px solid #555;
@@ -2468,6 +2528,36 @@
             .nh-ss-quickrail:empty { display: none; }
         }
 
+        .nf-reader-menu-toggle {
+            display: inline-flex; align-items: center; justify-content: center;
+            min-width: 36px; min-height: 36px; padding: 0 8px; border-radius: 5px;
+            background: transparent; color: #eaeaea; cursor: pointer; margin-left: auto;
+        }
+        .nf-reader-menu-toggle.is-open { background: #2f2f2f; color: #fff; }
+        .nf-reader-menu-toggle.has-auto { color: #4ade80; }
+        body.nf-is-reader .reader-bar:last-of-type.nf-reader-tools-open { flex-wrap: wrap !important; height: auto !important; padding-bottom: 8px !important; row-gap: 6px; }
+        body.nf-is-reader .reader-bar:last-of-type:not(.nf-reader-tools-open) .reader-buttons-right { display: none !important; }
+        body.nf-is-reader .reader-bar:last-of-type.nf-reader-tools-open .reader-buttons-right { display: flex !important; flex-wrap: wrap; gap: 6px; justify-content: center; width: 100%; padding-top: 6px; border-top: 1px solid #2e2e2e; }
+        .nf-reader-auto-wrap { display: inline-flex; align-items: center; gap: 4px; margin-right: 5px; }
+        .btn-reader-auto.is-playing { background: #166534 !important; color: #fff !important; }
+        .nf-reader-auto-sec {
+            height: 30px; padding: 0 6px; border: 1px solid #555; border-radius: 5px;
+            background: #2b2b2b; color: #eee; font-size: 12px; font-weight: 600;
+        }
+        body.nf-reader-fit-height #image-container img,
+        body.nf-reader-fit-height section#image-container img {
+            max-height: calc(100vh - 56px) !important; max-height: calc(100dvh - 56px) !important;
+            width: auto !important; max-width: 100% !important; object-fit: contain;
+        }
+        body.nf-reader-fit-width #image-container img,
+        body.nf-reader-fit-width section#image-container img {
+            width: 100% !important; max-width: 100% !important; height: auto !important; max-height: none !important;
+        }
+        body.nf-reader-fit-original #image-container img,
+        body.nf-reader-fit-original section#image-container img {
+            width: auto !important; max-width: none !important; height: auto !important; max-height: none !important;
+        }
+
         /* --- MOBILE BUTTON POLISH V20 --- */
         @media (max-width: 600px), (pointer: coarse) {
             .reader-bar .reader-buttons-left { flex: 0 0 auto; align-self: center; }
@@ -2475,8 +2565,7 @@
                 position: static !important; left: auto !important; transform: none !important;
                 flex: 1 1 auto; min-width: 0; justify-content: center; align-self: center;
             }
-            .reader-bar .reader-pagination .first,
-            .reader-bar .reader-pagination .last { display: none !important; }
+
             .reader-bar .reader-buttons-left a,
             .reader-bar .reader-pagination a,
             .reader-bar .page-number,
@@ -2487,7 +2576,8 @@
             }
             .reader-bar .reader-buttons-right { align-self: center; gap: 6px; flex-wrap: wrap; }
             .reader-bar .btn { margin-right: 0 !important; }
-            .reader-bar .nf-reader-jump input { min-height: var(--nf-touch); }
+            .reader-bar .nf-reader-jump input,
+            .reader-bar .nf-reader-auto-sec { min-height: var(--nf-touch); font-size: 13px; }
 
             .search-saved-trigger { left: 0; top: var(--nf-nav-control-y, 3px); width: var(--nf-touch); height: var(--nf-touch); }
             form.search { padding-right: var(--nf-touch); }
@@ -2503,7 +2593,7 @@
                 display: flex !important; flex-wrap: wrap; align-items: center;
                 justify-content: flex-start; max-width: 100%;
             }
-            .btn-resume-read, .btn-queue-add, .btn-tag-selector, .btn-tag-search,
+            .btn-resume-read, .btn-queue-add, .btn-tag-selector, .btn-tag-search, .btn-tag-blacklist,
             #info .buttons .btn, #info-block .buttons .btn,
             #info .btn-group .btn, #info-block .btn-group .btn {
                 display: inline-flex; align-items: center; justify-content: center; gap: 5px;
@@ -2546,13 +2636,7 @@
             .nf-setting-select, .nf-setting-input { height: var(--nf-touch); }
 
             body.nf-is-reader:not(.nf-reader-theater) .nf-dock-backdrop { z-index: 999960; }
-            body.nf-is-reader:not(.nf-reader-theater) .queue-dock { z-index: 999961; bottom: calc(var(--nf-reader-bar-h) + 4px); }
-            body.nf-is-reader:not(.nf-reader-theater) .queue-panel { bottom: calc(var(--nf-reader-bar-h) + 4px); }
-            body.nf-is-reader:not(.nf-reader-theater) .comments-scroll-btn { bottom: calc(var(--nf-reader-bar-h) + 4px); }
-            body.nf-is-reader:not(.nf-reader-theater) .nf-reader-end-prompt { bottom: calc(var(--nf-reader-bar-h) + 10px); }
-            body.nf-is-reader:not(.nf-reader-theater):not(.nf-sheet-open):not(.nf-queue-sheet-open):not(.nf-end-prompt-open) .nf-toast {
-                bottom: calc(var(--nf-reader-bar-h) + 10px);
-            }
+            body.nf-is-reader:not(.nf-reader-theater) .queue-dock { z-index: 999961; }
         }
         @media (max-width: 380px) {
             .reader-bar .btn-fullscreen-custom,
@@ -2598,10 +2682,15 @@
 
             body.nf-is-reader:not(.nf-reader-theater) .reader-bar:last-of-type {
                 display: grid !important;
-                grid-template-columns: var(--nf-touch) minmax(0, 1fr) var(--nf-touch);
-                grid-template-rows: var(--nf-touch) auto;
+                grid-template-columns: 1fr auto 1fr;
+                grid-template-rows: auto;
                 align-items: center; justify-content: stretch;
-                column-gap: 8px; row-gap: 6px;
+                column-gap: 8px; row-gap: 0;
+            }
+            body.nf-is-reader:not(.nf-reader-theater) .reader-bar:last-of-type.nf-reader-tools-open {
+                grid-template-rows: auto auto;
+                row-gap: 6px;
+                padding-bottom: 6px !important;
             }
             body.nf-is-reader:not(.nf-reader-theater) .reader-bar:last-of-type .reader-buttons-left {
                 grid-column: 1; grid-row: 1; justify-self: start;
@@ -2609,6 +2698,9 @@
             body.nf-is-reader:not(.nf-reader-theater) .reader-bar:last-of-type .reader-pagination {
                 grid-column: 2; grid-row: 1; justify-self: center;
                 flex: 0 0 auto !important; min-width: 0;
+            }
+            body.nf-is-reader:not(.nf-reader-theater) .reader-bar:last-of-type .nf-reader-menu-toggle {
+                grid-column: 3; grid-row: 1; justify-self: end;
             }
             body.nf-is-reader:not(.nf-reader-theater) .reader-bar:last-of-type .reader-buttons-right {
                 grid-column: 1 / -1; grid-row: 2; justify-self: center;
@@ -5463,9 +5555,6 @@
     let readerDirty = true;
     let readerGlobalsInit = false;
     let lastPreloadedReaderHref = '';
-    let readerBarObserver = null;
-    let readerBarResizeHandler = null;
-    let readerBarCleanup = null;
     const readerNextImgCache = new Map();
 
     function isReaderFullscreen() {
@@ -5483,7 +5572,6 @@
         document.body.classList.toggle('nf-reader-theater', !!active);
         setBodyScrollLock('reader-theater', !!active);
         updateFullscreenButtonUI();
-        updateReaderBarHeight();
         if (!active) {
             const c = document.querySelector(SEL.imageContainer);
             if (c) setTimeout(() => c.scrollIntoView({ behavior: 'auto' }), 0);
@@ -5708,97 +5796,89 @@
         }
     }
 
-    let lastReaderScrollY = 0;
 
-    function isReaderUiPinned() {
-        return !!(
-            document.querySelector('.queue-panel.is-visible, .nf-modal-overlay.active, .nf-modal-overlay.is-open, #nf-reader-end-prompt')
-            || document.activeElement?.closest?.('.reader-bar, .nf-reader-jump')
-        );
+
+    const READER_FIT_MODES = [
+        { id: 'default', label: 'Fit: Auto', icon: 'fa-arrows-alt' },
+        { id: 'fit-height', label: 'Fit: Height', icon: 'fa-arrows-v' },
+        { id: 'fit-width', label: 'Fit: Width', icon: 'fa-arrows-h' },
+        { id: 'original', label: 'Fit: 1:1', icon: 'fa-search-plus' }
+    ];
+
+    function syncReaderFitButtons() {
+        const cur = READER_FIT_MODES.find(m => m.id === settings.readerFitMode) || READER_FIT_MODES[0];
+        document.querySelectorAll('.btn-reader-fit').forEach(btn => {
+            btn.innerHTML = `<i class="fa ${cur.icon}"></i> ${cur.label}`;
+            btn.title = `Image Fit: ${cur.label} (Z to cycle)`;
+        });
     }
 
-    function handleReaderScrollAutoHide() {
-        if (!document.body) return;
-        if (!isReader || !settings.readerAutoHideButtons) {
-            document.body.classList.remove('nf-reader-ui-hidden');
-            return;
-        }
-        const currentY = Math.max(0, window.scrollY || document.documentElement?.scrollTop || 0);
-        const delta = currentY - lastReaderScrollY;
-
-        if (currentY <= 10 || isReaderUiPinned()) {
-            document.body.classList.remove('nf-reader-ui-hidden');
-            lastReaderScrollY = currentY;
-            return;
-        }
-
-        if (delta > 6) {
-            document.body.classList.add('nf-reader-ui-hidden');
-            lastReaderScrollY = currentY;
-        } else if (delta < -6) {
-            document.body.classList.remove('nf-reader-ui-hidden');
-            lastReaderScrollY = currentY;
-        }
+    function cycleReaderFitMode() {
+        const idx = READER_FIT_MODES.findIndex(m => m.id === settings.readerFitMode);
+        const next = READER_FIT_MODES[(idx + 1) % READER_FIT_MODES.length];
+        settings.readerFitMode = next.id;
+        saveSettings();
+        applySettings();
+        syncReaderFitButtons();
+        showToast(next.label);
     }
 
-    function syncReaderAutoHideState() {
-        lastReaderScrollY = Math.max(0, window.scrollY || document.documentElement?.scrollTop || 0);
-        if (!document.body) return;
-        document.body.classList.remove('nf-reader-ui-hidden');
-    }
+    let readerAutoTimer = null;
+    let readerAutoActive = false;
+    let readerAutoGalleryId = '';
 
-    function updateReaderBarHeight() {
-        const root = document.documentElement;
-        if (!root || !isReader || document.body?.classList.contains('nf-reader-theater')) {
-            root?.style.removeProperty('--nf-reader-bar-h');
-            return;
-        }
-        const bars = document.querySelectorAll(SEL.readerBar);
-        const bar = bars[bars.length - 1];
-        if (!bar) {
-            root.style.removeProperty('--nf-reader-bar-h');
-            return;
-        }
-        const height = Math.ceil(bar.getBoundingClientRect().height);
-        if (height >= 44) root.style.setProperty('--nf-reader-bar-h', `${height}px`);
-    }
-
-    function observeReaderBarHeight(bar) {
-        if (readerBarObserver) {
-            try { readerBarObserver.disconnect(); } catch (_) {}
-            readerBarObserver = null;
-        }
-        if (readerBarResizeHandler) {
-            window.removeEventListener('resize', readerBarResizeHandler);
-            readerBarResizeHandler = null;
-        }
-        if (readerBarCleanup) {
-            unregisterRouteCleanup(readerBarCleanup);
-            readerBarCleanup = null;
-        }
-        updateReaderBarHeight();
-
-        if (typeof ResizeObserver === 'function' && bar) {
-            readerBarObserver = new ResizeObserver(() => updateReaderBarHeight());
-            readerBarObserver.observe(bar);
-        }
-        readerBarResizeHandler = () => updateReaderBarHeight();
-        window.addEventListener('resize', readerBarResizeHandler, { passive: true });
-
-        const cleanup = () => {
-            if (readerBarObserver) {
-                try { readerBarObserver.disconnect(); } catch (_) {}
-                readerBarObserver = null;
+    function syncReaderAutoButtons() {
+        const curSec = String(numSetting('readerAutoAdvanceSec'));
+        document.querySelectorAll('.btn-reader-auto').forEach(btn => {
+            btn.classList.toggle('is-playing', readerAutoActive);
+            btn.innerHTML = readerAutoActive ? '<i class="fa fa-pause"></i> Auto' : '<i class="fa fa-play"></i> Auto';
+            btn.title = readerAutoActive ? 'Pause auto-advance' : `Auto-advance every ${curSec}s`;
+        });
+        document.querySelectorAll('.nf-reader-menu-toggle').forEach(btn => {
+            btn.classList.toggle('has-auto', readerAutoActive);
+        });
+        document.querySelectorAll('.nf-reader-auto-sec').forEach(sel => {
+            if (![...sel.options].some(o => o.value === curSec)) {
+                const opt = document.createElement('option');
+                opt.value = curSec;
+                opt.textContent = `${curSec}s`;
+                sel.appendChild(opt);
             }
-            if (readerBarResizeHandler) {
-                window.removeEventListener('resize', readerBarResizeHandler);
-                readerBarResizeHandler = null;
+            if (sel.value !== curSec) sel.value = curSec;
+        });
+    }
+
+    function stopReaderAutoAdvance() {
+        if (readerAutoTimer) {
+            clearInterval(readerAutoTimer);
+            readerAutoTimer = null;
+        }
+        if (readerAutoActive) {
+            readerAutoActive = false;
+            readerAutoGalleryId = '';
+            syncReaderAutoButtons();
+        }
+    }
+
+    function startReaderAutoAdvance() {
+        stopReaderAutoAdvance();
+        if (!isReader || document.hidden) return;
+        const sec = numSetting('readerAutoAdvanceSec');
+        readerAutoActive = true;
+        readerAutoGalleryId = window.location.pathname.match(/^\/g\/(\d+)\//)?.[1] || '';
+        syncReaderAutoButtons();
+        readerAutoTimer = setInterval(() => {
+            if (!isReader || document.hidden || document.getElementById('nf-reader-end-prompt')) {
+                stopReaderAutoAdvance();
+                return;
             }
-            document.documentElement?.style.removeProperty('--nf-reader-bar-h');
-            if (readerBarCleanup === cleanup) readerBarCleanup = null;
-        };
-        readerBarCleanup = cleanup;
-        registerRouteCleanup(cleanup);
+            const nextBtn = document.querySelector(SEL.readerNext);
+            if (!nextBtn) {
+                stopReaderAutoAdvance();
+                return;
+            }
+            nextBtn.click();
+        }, sec * 1000);
     }
 
     function initReaderMode() {
@@ -5844,6 +5924,7 @@
                     return;
                 }
                 const target = e.target instanceof Element ? e.target : null;
+                if (readerAutoActive) stopReaderAutoAdvance();
                 if (target && target.closest('.exit-fs-indicator, .nf-reader-end-prompt')) return;
 
                 if (target && (target.tagName === 'IMG' || target.closest('a'))) {
@@ -5963,7 +6044,6 @@
         if (!readerGlobalsInit) {
             readerGlobalsInit = true;
 
-            window.addEventListener('scroll', handleReaderScrollAutoHide, { passive: true });
 
             document.addEventListener('keydown', (e) => {
                 if (!isReader) return;
@@ -5972,11 +6052,19 @@
                 if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable) return;
                 if (e.target.closest && e.target.closest('button, a, select')) return;
                 if (e.key === 't' || e.key === 'T') { e.preventDefault(); toggleReaderFullscreen(); }
+                else if (e.key === 'z' || e.key === 'Z') { e.preventDefault(); cycleReaderFitMode(); }
                 else if (e.key === 'c' || e.key === 'C') {
                     e.preventDefault();
                     document.querySelector('.btn-copy-page-link')?.click();
                 }
                 else if (e.key === 'Escape') {
+                    const openToolsBar = document.querySelector('.reader-bar.nf-reader-tools-open');
+                    if (openToolsBar) {
+                        openToolsBar.classList.remove('nf-reader-tools-open');
+                        const mb = openToolsBar.querySelector('.nf-reader-menu-toggle');
+                        if (mb) { mb.classList.remove('is-open'); mb.setAttribute('aria-expanded', 'false'); }
+                        return;
+                    }
                     const endPrompt = document.getElementById('nf-reader-end-prompt');
                     if (endPrompt) {
                         if (endPrompt.dataset.promptKey) dismissedEndPromptFor = endPrompt.dataset.promptKey;
@@ -6000,9 +6088,26 @@
                 }
             });
 
+            document.addEventListener('click', (e) => {
+                if (!isReader) return;
+                const openBar = document.querySelector('.reader-bar.nf-reader-tools-open');
+                if (!openBar) return;
+                const t = e.target instanceof Element ? e.target : null;
+                if (t && openBar.contains(t)) return;
+                openBar.classList.remove('nf-reader-tools-open');
+                const mb = openBar.querySelector('.nf-reader-menu-toggle');
+                if (mb) {
+                    mb.classList.remove('is-open');
+                    mb.setAttribute('aria-expanded', 'false');
+                }
+            });
+
+            document.addEventListener('visibilitychange', () => {
+                if (document.hidden && readerAutoActive) stopReaderAutoAdvance();
+            });
+
             document.addEventListener('fullscreenchange', () => {
                 updateFullscreenButtonUI();
-                updateReaderBarHeight();
                 if (!document.fullscreenElement && !document.body.classList.contains('nf-reader-theater')) {
                     const c = document.querySelector(SEL.imageContainer);
                     if (c) setTimeout(() => c.scrollIntoView({ behavior: 'auto' }));
@@ -6014,7 +6119,6 @@
 
         const toolbars = document.querySelectorAll(SEL.readerBar);
         if (toolbars.length === 0) {
-            updateReaderBarHeight();
             syncReaderLastPagePrompt();
             readerDirty = true;
             return;
@@ -6023,13 +6127,31 @@
         const bottomToolbar = toolbars[toolbars.length - 1];
         const containerRight = bottomToolbar.querySelector(SEL.readerButtonsRight);
         if (!containerRight) {
-            updateReaderBarHeight();
             syncReaderLastPagePrompt();
             readerDirty = true;
             return;
         }
 
-        observeReaderBarHeight(bottomToolbar);
+
+        if (!bottomToolbar.querySelector('.nf-reader-menu-toggle')) {
+            const menuBtn = document.createElement('button');
+            menuBtn.type = 'button';
+            menuBtn.className = 'btn btn-unstyled nf-reader-menu-toggle' + (readerAutoActive ? ' has-auto' : '');
+            menuBtn.innerHTML = '<i class="fa fa-bars"></i>';
+            menuBtn.title = 'Reader tools';
+            menuBtn.setAttribute('aria-label', 'Toggle reader tools');
+            menuBtn.setAttribute('aria-expanded', bottomToolbar.classList.contains('nf-reader-tools-open') ? 'true' : 'false');
+            menuBtn.onclick = (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const isOpen = bottomToolbar.classList.toggle('nf-reader-tools-open');
+                menuBtn.classList.toggle('is-open', isOpen);
+                menuBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+            };
+            const pag = bottomToolbar.querySelector('.reader-pagination');
+            if (pag && pag.parentNode) pag.parentNode.insertBefore(menuBtn, pag.nextSibling);
+            else bottomToolbar.insertBefore(menuBtn, containerRight);
+        }
 
         if (!containerRight.querySelector('.btn-fullscreen-custom')) {
             const fsBtn = document.createElement('button');
@@ -6039,6 +6161,44 @@
             fsBtn.style.marginRight = '5px';
             fsBtn.onclick = toggleReaderFullscreen;
             containerRight.insertBefore(fsBtn, containerRight.firstChild);
+        }
+
+        if (!containerRight.querySelector('.btn-reader-fit')) {
+            const fitBtn = document.createElement('button');
+            fitBtn.type = 'button';
+            fitBtn.className = 'btn btn-unstyled btn-reader-fit';
+            fitBtn.style.marginRight = '5px';
+            fitBtn.onclick = cycleReaderFitMode;
+            containerRight.insertBefore(fitBtn, containerRight.firstChild);
+            syncReaderFitButtons();
+        }
+
+        if (!containerRight.querySelector('.nf-reader-auto-wrap')) {
+            const autoWrap = document.createElement('span');
+            autoWrap.className = 'nf-reader-auto-wrap';
+            autoWrap.innerHTML = `<button type="button" class="btn btn-unstyled btn-reader-auto"></button><select class="nf-reader-auto-sec" aria-label="Auto-advance interval"><option value="5">5s</option><option value="10">10s</option><option value="15">15s</option><option value="20">20s</option><option value="30">30s</option></select>`;
+            const autoBtn = autoWrap.querySelector('.btn-reader-auto');
+            const autoSel = autoWrap.querySelector('.nf-reader-auto-sec');
+            const curSec = String(numSetting('readerAutoAdvanceSec'));
+            if (![...autoSel.options].some(o => o.value === curSec)) {
+                const opt = document.createElement('option');
+                opt.value = curSec;
+                opt.textContent = `${curSec}s`;
+                autoSel.appendChild(opt);
+            }
+            autoSel.value = curSec;
+            autoBtn.onclick = () => {
+                if (readerAutoActive) stopReaderAutoAdvance();
+                else startReaderAutoAdvance();
+            };
+            autoSel.addEventListener('change', () => {
+                settings.readerAutoAdvanceSec = parseInt(autoSel.value, 10) || 10;
+                saveSettings();
+                if (readerAutoActive) startReaderAutoAdvance();
+                else syncReaderAutoButtons();
+            });
+            containerRight.insertBefore(autoWrap, containerRight.firstChild);
+            syncReaderAutoButtons();
         }
 
         if (!containerRight.querySelector('.nf-reader-jump')) {
@@ -6150,7 +6310,6 @@
             containerRight.insertBefore(randFavBtn, containerRight.firstChild);
         }
 
-        updateReaderBarHeight();
         syncReaderLastPagePrompt();
         readerDirty = false;
     }
@@ -6345,14 +6504,14 @@
             try {
                 const lastPageBtn = document.querySelector(SEL.paginationLast);
                 let totalPages = 1;
-                if (lastPageBtn) {
+                if (lastPageBtn?.href) {
                     const match = lastPageBtn.href.match(/page=(\d+)/);
-                    if (match) totalPages = parseInt(match[1], 10);
+                    if (match) totalPages = parseInt(match[1], 10) || 1;
                 } else {
                     const pages = document.querySelectorAll(SEL.paginationPage);
                     if (pages.length > 0) {
-                        const lastNum = pages[pages.length - 1].textContent;
-                        if (!isNaN(lastNum)) totalPages = parseInt(lastNum, 10);
+                        const parsed = parseInt((pages[pages.length - 1].textContent || '').trim(), 10);
+                        if (Number.isFinite(parsed) && parsed > 0) totalPages = parsed;
                     }
                 }
                 if (totalPages === 1) {
@@ -6402,7 +6561,8 @@
                 randBtn.innerHTML = '<i class="fa fa-circle-notch fa-spin"></i> Rolling...';
                 try {
                     const lastPageBtn = document.querySelector(SEL.paginationLast);
-                    const totalPages = lastPageBtn?.href.match(/page=(\d+)/)?.[1] ? parseInt(lastPageBtn.href.match(/page=(\d+)/)[1], 10) : 50;
+                    const lastPageMatch = lastPageBtn?.href?.match(/page=(\d+)/);
+                    const totalPages = lastPageMatch ? (parseInt(lastPageMatch[1], 10) || 50) : 50;
                     const randomPage = Math.floor(Math.random() * Math.min(totalPages, 200)) + 1;
                     window.location.href = await randomListingGallery(randomPage);
                 } catch {
@@ -6729,6 +6889,7 @@
     let closeTagSelection = null;
     let isTagSelectionMode = false;
     let tagSelectDelegationInstalled = false;
+    let tagSelectLastAppliedQuery = '';
 
     function getGalleryTagsRoot() {
         const byId = document.querySelector('#tags');
@@ -6798,13 +6959,27 @@
         const { count, query } = getTagSelectQuery();
 
         if (!isTagSelectionMode) {
-            getAllSearchInputs().forEach(input => setInputValue(input, query));
+            if (query || tagSelectLastAppliedQuery) {
+                const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+                getAllSearchInputs().forEach(input => {
+                    if (query || input.value === tagSelectLastAppliedQuery) {
+                        if (setter) setter.call(input, query);
+                        else input.value = query;
+                    }
+                });
+                tagSelectLastAppliedQuery = query;
+            }
         }
 
         const searchBtn = document.querySelector('.btn-tag-search');
         if (searchBtn) {
             searchBtn.style.display = isTagSelectionMode && count > 0 ? '' : 'none';
             searchBtn.innerHTML = `<i class="fa fa-search"></i> Search (${count})`;
+        }
+        const blkBtn = document.querySelector('.btn-tag-blacklist');
+        if (blkBtn) {
+            blkBtn.style.display = isTagSelectionMode && count > 0 ? '' : 'none';
+            blkBtn.innerHTML = `<i class="fa fa-ban"></i> Block (${count})`;
         }
     }
 
@@ -6838,6 +7013,8 @@
             document.body.classList.remove('tag-select-active');
             const searchBtn = document.querySelector('.btn-tag-search');
             if (searchBtn) searchBtn.style.display = 'none';
+            const blkBtn = document.querySelector('.btn-tag-blacklist');
+            if (blkBtn) blkBtn.style.display = 'none';
             syncTagSelectSearchBar();
         }
     }
@@ -6847,11 +7024,9 @@
         tagSelectDelegationInstalled = true;
         installUnifiedClickDelegation();
 
-        // Prevent SvelteKit preloading / navigation triggers on mousedown/pointerdown while selecting tags
-        ['pointerdown', 'mousedown', 'touchstart'].forEach(evtName => {
-            const opts = evtName === 'touchstart'
-                ? { capture: true, passive: false }
-                : true;
+        // Prevent SvelteKit preloading on pointerdown/mousedown while selecting tags,
+        // without calling preventDefault() on touchstart/pointerdown (which suppresses mobile click events)
+        ['pointerdown', 'mousedown'].forEach(evtName => {
             document.addEventListener(evtName, (e) => {
                 if (!isTagSelectionMode) return;
                 const target = e.target instanceof Element ? e.target : null;
@@ -6859,11 +7034,10 @@
                 const tagsRoot = getGalleryTagsRoot();
                 if (!tagsRoot || !tagsRoot.contains(target)) return;
                 if (target.closest(SEL.tagLink)) {
-                    e.preventDefault();
                     e.stopPropagation();
                     e.stopImmediatePropagation();
                 }
-            }, opts);
+            }, true);
         });
     }
 
@@ -6948,7 +7122,7 @@
         const match = path.match(/^\/g\/(\d+)\/?$/);
         const galleryId = match ? match[1] : null;
 
-        document.querySelectorAll('.btn-queue-add, .btn-tag-selector, .btn-tag-search, .btn-resume-read').forEach(btn => {
+        document.querySelectorAll('.btn-queue-add, .btn-tag-selector, .btn-tag-search, .btn-tag-blacklist, .btn-resume-read').forEach(btn => {
             if (!isOverviewPage || !galleryId || btn.dataset.gid !== galleryId || !btn.isConnected) btn.remove();
         });
 
@@ -7085,13 +7259,22 @@
         searchBtn.style.display = 'none';
         searchBtn.innerHTML = '<i class="fa fa-search"></i> Search (0)';
 
+        const blkBtn = document.createElement('button');
+        blkBtn.className = 'btn btn-secondary btn-tag-blacklist';
+        blkBtn.dataset.gid = galleryId;
+        blkBtn.type = 'button';
+        blkBtn.style.display = 'none';
+        blkBtn.innerHTML = '<i class="fa fa-ban"></i> Block (0)';
+
         const queueBtn = btnContainer.querySelector('.btn-queue-add');
         if (queueBtn) {
             btnContainer.insertBefore(toggleBtn, queueBtn);
             btnContainer.insertBefore(searchBtn, queueBtn);
+            btnContainer.insertBefore(blkBtn, queueBtn);
         } else {
             btnContainer.appendChild(toggleBtn);
             btnContainer.appendChild(searchBtn);
+            btnContainer.appendChild(blkBtn);
         }
 
         if (isTagSelectionMode) syncTagSelectSearchBar();
@@ -7666,11 +7849,23 @@
             }, 0);
         }, { capture: true, signal: flowSignal });
 
+        const closeSavedSearchBar = () => {
+            barContainer.classList.remove('is-visible');
+            trigger.classList.remove('is-active');
+            document.body.classList.remove('nf-saved-search-open');
+        };
+
+        document.addEventListener('click', (e) => {
+            if (!barContainer.classList.contains('is-visible')) return;
+            const t = e.target instanceof Element ? e.target : null;
+            if (!t) return;
+            if (barContainer.contains(t) || trigger.contains(t) || form.contains(t) || quickRail.contains(t)) return;
+            closeSavedSearchBar();
+        }, { signal: flowSignal });
+
         document.addEventListener('keydown', (e) => {
             if (e.key === 'Escape' && barContainer.classList.contains('is-visible') && !document.querySelector('.nf-modal-overlay.active')) {
-                barContainer.classList.remove('is-visible');
-                trigger.classList.remove('is-active');
-                document.body.classList.remove('nf-saved-search-open');
+                closeSavedSearchBar();
             }
         }, { signal: flowSignal });
 
@@ -7728,7 +7923,7 @@
             currentTargetUrl = link.href;
             const coverImgEl = gallery.querySelector(SEL.coverImage) || gallery.querySelector('img');
             currentTargetCoverUrl = coverImgEl?.dataset?.originalSrc || coverImgEl?.dataset?.src || coverImgEl?.src || '';
-            currentTargetTitle = gallery.querySelector(SEL.caption)?.textContent.trim()
+            currentTargetTitle = gallery.querySelector(SEL.caption)?.textContent?.trim()
                 || metaCache.get(currentTargetId)?.title
                 || '';
             currentSheetMode = forceSheet || lastPointerType !== 'mouse';
@@ -8964,8 +9159,14 @@
             ]},
             ['readerDoubleTapTheater', 'Double-tap center for theater mode', 'Double-tap the center of a reader page on touch screens to toggle fullscreen/theater mode.'],
             ['readerSingleTapTheaterToggle', 'Single-tap center exits theater mode', 'When in fullscreen/theater mode, tapping the center toggles bars instead of only showing the exit icon.'],
-            ['readerAutoHideButtons', 'Auto-hide reader buttons', 'Hide reader toolbars and buttons when scrolling down, and show them again when scrolling up.'],
-            ['readerEndPrompt', 'Final-page next gallery prompt', 'Show an auto-advance card on the final page to jump to the Next in Queue or a Random Favorite.']
+            ['readerEndPrompt', 'Final-page next gallery prompt', 'Show an auto-advance card on the final page to jump to the Next in Queue or a Random Favorite.'],
+            { select: 'readerFitMode', name: 'Reader image fit mode', desc: 'Control how reader images scale to your screen (shortcut: Z).', options: [
+                ['default', 'Auto (Site Default)'],
+                ['fit-height', 'Fit Height (Full Page)'],
+                ['fit-width', 'Fit Width'],
+                ['original', 'Original Size (1:1)']
+            ]},
+            { range: 'readerAutoAdvanceSec', name: 'Reader auto-advance interval', desc: 'Seconds per page when Auto-Advance is active in the reader bar.', fmt: v => `${v}s` }
         ]},
         { title: 'Tools', items: [
             ['enableQueue', 'Reading queue', 'Add galleries to a queue and read them in order.'],
@@ -9367,11 +9568,19 @@
         document.querySelector('.queue-toggle-btn')?.classList.remove('active');
         document.body.classList.remove('nf-queue-sheet-open', 'nf-sheet-open', 'nf-end-prompt-open');
         hoveredGallery = null;
+        tagSelectLastAppliedQuery = '';
         runRouteCleanups();
-        document.querySelectorAll('.btn-next-queue, .btn-random-fav, .btn-copy-page-link, .nf-reader-jump, .btn-tag-selector, .btn-tag-search, .btn-resume-read, .btn-queue-add, #nf-reader-end-prompt').forEach(el => el.remove());
+        document.querySelectorAll('.reader-bar.nf-reader-tools-open').forEach(el => el.classList.remove('nf-reader-tools-open'));
+        document.querySelectorAll('.btn-next-queue, .btn-random-fav, .btn-copy-page-link, .nf-reader-jump, .btn-reader-fit, .nf-reader-auto-wrap, .nf-reader-menu-toggle, .btn-tag-selector, .btn-tag-search, .btn-tag-blacklist, .btn-resume-read, .btn-queue-add, #nf-reader-end-prompt').forEach(el => el.remove());
         readerDirty = true;
         lastPreloadedReaderHref = '';
         if (document.body.classList.contains('nf-reader-theater')) setReaderTheater(false);
+        if (readerAutoActive) {
+            const curGid = window.location.pathname.match(/^\/g\/(\d+)\/\d+\/?$/)?.[1] || '';
+            if (!curGid || (readerAutoGalleryId && curGid !== readerAutoGalleryId)) {
+                stopReaderAutoAdvance();
+            }
+        }
         deactivateTouchCard();
 
         document.querySelectorAll(`${SEL.gallery}[data-init="1"], ${SEL.gallery}[data-observed="1"]`).forEach(gal => {
@@ -9534,8 +9743,11 @@
                 const needNextQueue = settings.enableQueue && readingQueue.length > 0 && !document.querySelector('.btn-next-queue');
                 const needCopyLink = !document.querySelector('.btn-copy-page-link');
                 const needJump = !document.querySelector('.nf-reader-jump');
+                const needFit = !document.querySelector('.btn-reader-fit');
+                const needAuto = !document.querySelector('.nf-reader-auto-wrap');
+                const needToolsBtn = !document.querySelector('.nf-reader-menu-toggle');
                 const needRandomFav = !!document.querySelector(SEL.favoritesLink) && !document.querySelector('.btn-random-fav');
-                if (readerDirty || needRandomFav || needNextQueue || needCopyLink || needJump || (ic && !ic.dataset.readerInit)) initReaderMode();
+                if (readerDirty || needRandomFav || needNextQueue || needCopyLink || needJump || needFit || needAuto || needToolsBtn || (ic && !ic.dataset.readerInit)) initReaderMode();
             } else if (/^\/g\/\d+\/?$/.test(window.location.pathname) && getGalleryButtonsContainer()) {
                 const gid = window.location.pathname.match(/^\/g\/(\d+)/)?.[1];
                 const prog = settings.enableReadProgress && gid ? getReadProgress(gid) : null;
@@ -9922,6 +10134,37 @@
                 if (query) {
                     setTagSelectionMode(false);
                     window.location.href = `/search/?q=${encodeURIComponent(query)}`;
+                }
+                return;
+            }
+
+            if (target.closest('.btn-tag-blacklist')) {
+                stopEvent(e);
+                const tagsRoot = getGalleryTagsRoot();
+                const selected = tagsRoot ? Array.from(tagsRoot.querySelectorAll(SEL.tagLinkSelected)) : [];
+                const terms = selected.map(extractTagSearchTerm).filter(Boolean).map(t => {
+                    const m = t.match(/^(\w+):"([\s\S]*)"$/);
+                    return m ? `${m[1]}:${m[2]}` : t.replace(/^["']|["']$/g, '');
+                }).filter(Boolean);
+                if (terms.length) {
+                    const existingLines = String(settings.blacklistTerms || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+                    const existingLower = new Set(existingLines.map(s => s.toLowerCase()));
+                    let added = 0;
+                    terms.forEach(term => {
+                        if (!existingLower.has(term.toLowerCase())) {
+                            existingLower.add(term.toLowerCase());
+                            existingLines.push(term);
+                            added++;
+                        }
+                    });
+                    settings.blacklistTerms = existingLines.join('\n');
+                    settings.enableBlacklist = true;
+                    saveSettings();
+                    applySettings();
+                    decorateGalleryTagBlockButtons();
+                    selected.forEach(el => el.classList.remove('tag-selected'));
+                    setTagSelectionMode(false);
+                    showToast(added ? `Blocked ${added} tag${added === 1 ? '' : 's'}` : 'Selected tags already in blacklist');
                 }
                 return;
             }
